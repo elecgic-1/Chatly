@@ -75,10 +75,14 @@ export async function fetchAccountsByEmail(): Promise<EmailLinkedAccount[]> {
       },
       signal: controller.signal,
     });
-    if (!resp.ok) return [];
+    if (!resp.ok) {
+      console.warn('accounts-by-email failed with HTTP', resp.status);
+      return [];
+    }
     const data = (await resp.json()) as { accounts?: EmailLinkedAccount[] };
     return Array.isArray(data.accounts) ? data.accounts : [];
-  } catch {
+  } catch (err) {
+    console.warn('accounts-by-email request error:', (err as Error)?.message || 'unknown');
     return [];
   } finally {
     window.clearTimeout(timer);

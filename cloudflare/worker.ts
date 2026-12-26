@@ -256,13 +256,24 @@ async function signFirebaseCustomToken(
   });
 }
 
+let cachedAdminToken: { token: string; clientEmail: string; expMs: number } | null = null;
+
 async function getFirebaseAdminAccessToken(sa: FirebaseServiceAccount): Promise<string> {
+  if (
+    cachedAdminToken &&
+    cachedAdminToken.clientEmail === sa.client_email &&
+    cachedAdminToken.expMs > Date.now() + 60_000
+  ) {
+    return cachedAdminToken.token;
+  }
+
   const iat = Math.floor(Date.now() / 1000);
   const assertion = await signJwtWithServiceAccount(sa, {
     iss: sa.client_email,
     sub: sa.client_email,
     aud: 'https://oauth2.googleapis.com/token',
-    scope: 'https://www.googleapis.com/auth/identitytoolkit https://www.googleapis.com/auth/firebase',
+    scope:
+      'https://www.googleapis.com/auth/identitytoolkit https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase',
     iat,
     exp: iat + 3600,
   });
@@ -275,10 +286,16 @@ async function getFirebaseAdminAccessToken(sa: FirebaseServiceAccount): Promise<
   if (!resp.ok) {
     throw new Error(`OAuth token exchange failed (${resp.status})`);
   }
-  const json = (await resp.json()) as { access_token?: string };
+  const json = (await resp.json()) as { access_token?: string; expires_in?: number };
   if (!json.access_token) {
     throw new Error('OAuth token response did not contain an access token.');
   }
+  const ttlMs = Math.max(60, Number(json.expires_in || 3600)) * 1000;
+  cachedAdminToken = {
+    token: json.access_token,
+    clientEmail: sa.client_email,
+    expMs: Date.now() + ttlMs - 120_000,
+  };
   return json.access_token;
 }
 
@@ -628,13 +645,14 @@ async function listFirebaseAuthUsersMatchingEmail(
   sa: FirebaseServiceAccount,
   targetCanonical: string,
   maxPages = 2
-): Promise<{ users: AuthUserSummary[]; accessToken: string }> {
+): Promise<{ users: AuthUserSummary[]; accessToken: string; status: number }> {
   const { projectId } = getFirebaseMeta(env);
   const effectiveProject = sa.project_id || projectId;
-  if (!effectiveProject) return { users: [], accessToken: '' };
+  if (!effectiveProject) return { users: [], accessToken: '', status: 0 };
   const accessToken = await getFirebaseAdminAccessToken(sa);
   const matched: AuthUserSummary[] = [];
   let nextPageToken = '';
+  let lastStatus = 200;
 
   for (let page = 0; page < maxPages; page += 1) {
     const query = new URLSearchParams({ maxResults: '500' });
@@ -645,6 +663,7 @@ async function listFirebaseAuthUsersMatchingEmail(
         headers: { Authorization: `Bearer ${accessToken}` },
       }
     );
+    lastStatus = resp.status;
     if (!resp.ok) break;
     const data = (await resp.json()) as {
       users?: AuthUserSummary[];
@@ -661,40 +680,62 @@ async function listFirebaseAuthUsersMatchingEmail(
     nextPageToken = data.nextPageToken;
   }
 
-  return { users: matched, accessToken };
+  return { users: matched, accessToken, status: lastStatus };
 }
 
-async function fetchFirestorePublicProfileAdmin(
+async function fetchFirestorePublicProfilesBatch(
   env: Env,
   sa: FirebaseServiceAccount,
   accessToken: string,
-  uid: string
-): Promise<{ username?: string; displayName?: string; avatar?: string } | null> {
+  uids: string[]
+): Promise<Map<string, { username?: string; displayName?: string; avatar?: string }>> {
+  const map = new Map<string, { username?: string; displayName?: string; avatar?: string }>();
   const { projectId, databaseId } = getFirebaseMeta(env);
   const effectiveProject = sa.project_id || projectId;
-  if (!effectiveProject || !accessToken || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) return null;
+  const safeUids = uids.filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id)).slice(0, 20);
+  if (!effectiveProject || !accessToken || safeUids.length === 0) return map;
+
   try {
-    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(effectiveProject)}/databases/${encodeURIComponent(databaseId)}/documents/users/${encodeURIComponent(uid)}`;
-    const resp = await fetch(docUrl, {
-      headers: { Authorization: `Bearer ${accessToken}` },
+    const docBase = `projects/${effectiveProject}/databases/${databaseId}/documents`;
+    const url = `https://firestore.googleapis.com/v1/${docBase}:batchGet`;
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        documents: safeUids.map((uid) => `${docBase}/users/${uid}`),
+      }),
     });
-    if (!resp.ok) return null;
-    const json = (await resp.json()) as {
-      fields?: {
-        username?: { stringValue?: string };
-        displayName?: { stringValue?: string };
-        avatar?: { stringValue?: string };
+    if (!resp.ok) return map;
+    const rows = (await resp.json()) as Array<{
+      found?: {
+        name?: string;
+        fields?: {
+          username?: { stringValue?: string };
+          displayName?: { stringValue?: string };
+          avatar?: { stringValue?: string };
+        };
       };
-    };
-    if (!json.fields) return null;
-    return {
-      username: json.fields.username?.stringValue,
-      displayName: json.fields.displayName?.stringValue,
-      avatar: json.fields.avatar?.stringValue,
-    };
+    }>;
+    if (!Array.isArray(rows)) return map;
+    for (const row of rows) {
+      const name = row?.found?.name;
+      const fields = row?.found?.fields;
+      if (!name || !fields) continue;
+      const uid = name.split('/').pop();
+      if (!uid) continue;
+      map.set(uid, {
+        username: fields.username?.stringValue,
+        displayName: fields.displayName?.stringValue,
+        avatar: fields.avatar?.stringValue,
+      });
+    }
   } catch {
-    return null;
+    // Ignore batch profile hydration failures
   }
+  return map;
 }
 
 async function findLinkedEntriesForEmail(
@@ -717,96 +758,75 @@ async function findLinkedEntriesForEmail(
     }
   };
 
+  // 1. Fast KV index lookup (low subrequest count)
   if (kv) {
-    const lookupKeys = new Set<string>([baseEmail]);
-    if (targetCanonical !== baseEmail) lookupKeys.add(targetCanonical);
+    try {
+      const lookupKeys = new Set<string>([baseEmail]);
+      if (targetCanonical !== baseEmail) lookupKeys.add(targetCanonical);
 
-    const [indexLists, ownerUid, canonicalOwnerUid, callerDirs] = await Promise.all([
-      Promise.all(Array.from(lookupKeys).map((k) => getEmailAccounts(kv, k, prefix))),
-      getEmailOwner(kv, emailLower, prefix),
-      targetCanonical !== emailLower ? getEmailOwner(kv, targetCanonical, prefix) : Promise.resolve(null),
-      callerUid ? getUidUsernames(kv, callerUid, prefix) : Promise.resolve([]),
-    ]);
+      const [indexLists, ownerUid, canonicalOwnerUid, callerDirs] = await Promise.all([
+        Promise.all(Array.from(lookupKeys).map((k) => getEmailAccounts(kv, k, prefix))),
+        getEmailOwner(kv, emailLower, prefix),
+        targetCanonical !== emailLower ? getEmailOwner(kv, targetCanonical, prefix) : Promise.resolve(null),
+        callerUid ? getUidUsernames(kv, callerUid, prefix) : Promise.resolve([]),
+      ]);
 
-    for (const list of indexLists) {
-      for (const u of list) candidateUsernames.add(u.toLowerCase());
-    }
-    for (const u of callerDirs) candidateUsernames.add(u.toLowerCase());
-
-    const ownerUids = new Set<string>();
-    if (ownerUid && ownerUid !== callerUid) ownerUids.add(ownerUid);
-    if (canonicalOwnerUid && canonicalOwnerUid !== callerUid) ownerUids.add(canonicalOwnerUid);
-    if (ownerUids.size > 0) {
-      const ownerDirLists = await Promise.all(
-        Array.from(ownerUids).map((uid) => getUidUsernames(kv, uid, prefix))
-      );
-      for (const list of ownerDirLists) {
+      for (const list of indexLists) {
         for (const u of list) candidateUsernames.add(u.toLowerCase());
       }
-    }
+      for (const u of callerDirs) candidateUsernames.add(u.toLowerCase());
 
-    const entries = await Promise.all(
-      Array.from(candidateUsernames).map((uname) => getDirEntry(kv, uname, prefix))
-    );
-    for (const entry of entries) {
-      if (!entry) continue;
-      const entryCanonical = canonicalEmailKey(entry.email || entry.authEmail || '');
-      if (entryCanonical !== targetCanonical && (!callerUid || entry.uid !== callerUid)) continue;
-      upsert(entry);
-    }
-
-    // Self-heal if KV list is available and index keys missed any dir: records
-    if (byUid.size < 2 && typeof kv.list === 'function') {
-      const dirPrefix = `${prefix}dir:`;
-      let cursor: string | undefined;
-      let scanned = 0;
-      const backfilledUsernames: string[] = [];
-      for (let page = 0; page < 4 && scanned < 2000; page += 1) {
-        const listed = await kv.list({ prefix: dirPrefix, cursor, limit: 500 });
-        const keys = listed.keys || [];
-        scanned += keys.length;
-        const missingUsernames = keys
-          .map((k) => k.name.slice(dirPrefix.length).toLowerCase())
-          .filter((u) => u && !candidateUsernames.has(u));
-
-        for (let i = 0; i < missingUsernames.length; i += 25) {
-          const chunk = missingUsernames.slice(i, i + 25);
-          const chunkEntries = await Promise.all(chunk.map((u) => getDirEntry(kv, u, prefix)));
-          for (const entry of chunkEntries) {
-            if (!entry) continue;
-            const entryCanonical = canonicalEmailKey(entry.email || entry.authEmail || '');
-            if (entryCanonical === targetCanonical || (callerUid && entry.uid === callerUid)) {
-              upsert(entry);
-              backfilledUsernames.push(entry.usernameLowercase);
-            }
-          }
-        }
-
-        if (listed.list_complete || !listed.cursor) break;
-        cursor = listed.cursor;
-      }
-      if (backfilledUsernames.length > 0) {
-        await Promise.all(
-          backfilledUsernames.map((u) => addEmailAccount(kv, targetCanonical, u, prefix).catch(() => {}))
+      const ownerUids = new Set<string>();
+      if (ownerUid && ownerUid !== callerUid) ownerUids.add(ownerUid);
+      if (canonicalOwnerUid && canonicalOwnerUid !== callerUid) ownerUids.add(canonicalOwnerUid);
+      if (ownerUids.size > 0) {
+        const ownerDirLists = await Promise.all(
+          Array.from(ownerUids).map((uid) => getUidUsernames(kv, uid, prefix))
         );
+        for (const list of ownerDirLists) {
+          for (const u of list) candidateUsernames.add(u.toLowerCase());
+        }
       }
+
+      const cappedNames = Array.from(candidateUsernames).slice(0, 16);
+      const entries = await Promise.all(cappedNames.map((uname) => getDirEntry(kv, uname, prefix)));
+      for (const entry of entries) {
+        if (!entry) continue;
+        const entryCanonical = canonicalEmailKey(entry.email || entry.authEmail || '');
+        if (entryCanonical !== targetCanonical && (!callerUid || entry.uid !== callerUid)) continue;
+        upsert(entry);
+      }
+    } catch {
+      // Proceed to authoritative Auth lookup even if KV fails
     }
   }
 
-  // Fallback: inspect Firebase Auth users via Service Account if still < 2 accounts found
+  // 2. Authoritative Firebase Auth lookup (single batchGet + single Firestore batchGet — only 2 subrequests!)
   const sa = parseFirebaseServiceAccount(env);
-  if (sa && byUid.size < 2) {
+  if (sa) {
     try {
-      const { users: authUsers, accessToken } = await listFirebaseAuthUsersMatchingEmail(
+      const { users: authUsers, accessToken, status } = await listFirebaseAuthUsersMatchingEmail(
         env,
         sa,
         targetCanonical
       );
-      const missingAuthUsers = authUsers.filter((u) => u.localId && !byUid.has(u.localId));
-      const hydrated = await Promise.all(
-        missingAuthUsers.slice(0, 12).map(async (u) => {
+      if (status >= 400) {
+        console.error('accounts:batchGet returned HTTP', status);
+      }
+      const missingAuthUsers = authUsers
+        .filter((u) => u.localId && !byUid.has(u.localId))
+        .slice(0, 15);
+      if (missingAuthUsers.length > 0) {
+        const profileMap = await fetchFirestorePublicProfilesBatch(
+          env,
+          sa,
+          accessToken,
+          missingAuthUsers.map((u) => u.localId as string)
+        );
+        const backfillNames: string[] = [];
+        for (const u of missingAuthUsers) {
           const uid = u.localId as string;
-          const profile = await fetchFirestorePublicProfileAdmin(env, sa, accessToken, uid);
+          const profile = profileMap.get(uid);
           const fallbackName =
             profile?.displayName ||
             u.displayName ||
@@ -815,7 +835,7 @@ async function findLinkedEntriesForEmail(
             profile?.username ||
             fallbackName.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 24) ||
             uid.slice(0, 8);
-          return {
+          upsert({
             uid,
             username,
             usernameLowercase: username.toLowerCase(),
@@ -826,14 +846,45 @@ async function findLinkedEntriesForEmail(
             emailVerified: Boolean(u.emailVerified || profile?.username),
             provider: 'password',
             updatedAt: 0,
-          } satisfies DirectoryEntry;
-        })
-      );
-      for (const entry of hydrated) {
-        upsert(entry);
+          });
+          if (profile?.username) {
+            backfillNames.push(profile.username.toLowerCase());
+          }
+        }
+        // Keep KV index self-healed with 1 write if we discovered missing usernames
+        if (kv && backfillNames.length > 0) {
+          const existingSet = new Set(await getEmailAccounts(kv, baseEmail, prefix).catch(() => []));
+          const beforeSize = existingSet.size;
+          for (const uname of backfillNames) existingSet.add(uname);
+          if (existingSet.size > beforeSize) {
+            await kv
+              .put(`${prefix}email_accounts:${baseEmail}`, JSON.stringify(Array.from(existingSet)))
+              .catch(() => {});
+          }
+        }
+      }
+    } catch (err) {
+      console.error('Admin Auth lookup failed:', (err as Error)?.message || 'unknown');
+    }
+  } else if (kv && byUid.size < 2 && typeof kv.list === 'function') {
+    // Bounded KV scan ONLY when Service Account is unavailable (capped to avoid 50-subrequest limit)
+    try {
+      const dirPrefix = `${prefix}dir:`;
+      const listed = await kv.list({ prefix: dirPrefix, limit: 25 });
+      const missingUsernames = (listed.keys || [])
+        .map((k) => k.name.slice(dirPrefix.length).toLowerCase())
+        .filter((u) => u && !candidateUsernames.has(u))
+        .slice(0, 20);
+      const chunkEntries = await Promise.all(missingUsernames.map((u) => getDirEntry(kv, u, prefix)));
+      for (const entry of chunkEntries) {
+        if (!entry) continue;
+        const entryCanonical = canonicalEmailKey(entry.email || entry.authEmail || '');
+        if (entryCanonical === targetCanonical || (callerUid && entry.uid === callerUid)) {
+          upsert(entry);
+        }
       }
     } catch {
-      // Keep KV results if Admin Auth lookup fails
+      // Ignore KV list error
     }
   }
 
@@ -1345,13 +1396,18 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
     const hasResend = Boolean(env.RESEND_API_KEY?.trim());
     const hasSendgrid = Boolean(env.SENDGRID_API_KEY?.trim());
     const hasTurn = Boolean(env.TURN_URL?.trim());
-    const hasServiceAccount = Boolean(parseFirebaseServiceAccount(env));
+    const parsedSa = parseFirebaseServiceAccount(env);
+    const hasServiceAccount = Boolean(parsedSa);
     const { projectId } = getFirebaseMeta(env);
+    const serviceAccountMatchesProject = Boolean(
+      parsedSa && (!parsedSa.project_id || parsedSa.project_id === projectId)
+    );
     return jsonResponse({
       emailOtpConfigured: hasGmailRelay || hasResend || hasSendgrid,
       emailProvider: hasGmailRelay ? 'gmail_relay' : hasResend ? 'resend' : hasSendgrid ? 'sendgrid' : null,
       passwordOtpConfigured: hasServiceAccount && (hasGmailRelay || hasResend || hasSendgrid) && Boolean(env.OTP_SIGNING_SECRET?.trim()),
       serviceAccountConfigured: hasServiceAccount,
+      serviceAccountMatchesProject,
       turnConfigured: hasTurn,
       firebaseProjectId: projectId || null,
       runtime: 'cloudflare',

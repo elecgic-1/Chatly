@@ -138,7 +138,7 @@ async function findLinkedEntriesForEmail(email: string, callerUid?: string): Pro
     upsert(entry);
   }
 
-  if (adminApp && hasServiceAccountCredentials && byUid.size < 2) {
+  if (adminApp && hasServiceAccountCredentials) {
     try {
       const listed = await getAuth(adminApp).listUsers(500);
       for (const u of listed.users) {
@@ -652,11 +652,18 @@ async function startServer() {
     const hasSendgrid = Boolean(process.env.SENDGRID_API_KEY?.trim());
     const hasTurn = Boolean(process.env.TURN_URL?.trim());
     const hasEmail = hasGmailRelay || hasResend || hasSendgrid;
+    const serviceAccountConfigured = Boolean(adminApp && hasServiceAccountCredentials);
+    const serviceAccountMatchesProject = Boolean(
+      serviceAccountConfigured &&
+        (!parsedServiceAccount?.project_id ||
+          parsedServiceAccount.project_id === firebaseConfig.projectId)
+    );
     res.json({
       emailOtpConfigured: hasEmail,
       emailProvider: hasGmailRelay ? 'gmail_relay' : hasResend ? 'resend' : hasSendgrid ? 'sendgrid' : null,
-      passwordOtpConfigured: Boolean(adminApp && hasServiceAccountCredentials && hasEmail),
-      serviceAccountConfigured: Boolean(adminApp && hasServiceAccountCredentials),
+      passwordOtpConfigured: serviceAccountConfigured && hasEmail,
+      serviceAccountConfigured,
+      serviceAccountMatchesProject,
       turnConfigured: hasTurn,
       firebaseProjectId: firebaseConfig.projectId || null,
     });
