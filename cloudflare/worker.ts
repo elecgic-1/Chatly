@@ -698,7 +698,9 @@ async function fetchFirestorePublicProfilesBatch(
   const map = new Map<string, { username?: string; displayName?: string; avatar?: string }>();
   const { projectId, databaseId } = getFirebaseMeta(env);
   const effectiveProject = sa.project_id || projectId;
-  const safeUids = uids.filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id)).slice(0, 20);
+  const safeUids = uids
+    .filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id) && !/^__.*__$/.test(id))
+    .slice(0, 20);
   if (!effectiveProject || !accessToken || safeUids.length === 0) return map;
 
   try {
@@ -1440,7 +1442,7 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
               },
               body: JSON.stringify({
                 documents: [
-                  `projects/${effectiveProject}/databases/${databaseId}/documents/users/__healthcheck__`,
+                  `projects/${effectiveProject}/databases/${databaseId}/documents/users/healthcheck_probe`,
                 ],
               }),
             }
