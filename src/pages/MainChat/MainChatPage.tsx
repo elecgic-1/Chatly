@@ -79,11 +79,6 @@ import {
 } from '../../services/friends/friendService';
 import { formatConversationTime, playChimeSound } from '../../utils/validation';
 import {
-  hasAppLockPin,
-  setAppLocked,
-  subscribeAppLockChange,
-} from '../../utils/appLock';
-import {
   getAllChatDrafts,
   subscribeChatDrafts,
 } from '../../utils/chatDrafts';
@@ -132,7 +127,6 @@ export default function MainChatPage() {
   const [draftsMap, setDraftsMap] = useState<Record<string, string>>({});
   const [labelMap, setLabelMap] = useState<Record<string, ConversationLabel>>({});
   const [scheduledMessages, setScheduledMessages] = useState<ScheduledMessageRecord[]>([]);
-  const [pinConfigured, setPinConfigured] = useState(() => hasAppLockPin());
   const [pendingDrop, setPendingDrop] = useState<{ convId: string; files: File[] } | null>(null);
   const [authorizedHiddenConvId, setAuthorizedHiddenConvId] = useState<string | null>(null);
   const [hiddenPinModal, setHiddenPinModal] = useState<{
@@ -357,13 +351,6 @@ export default function MainChatPage() {
     );
     return () => unsubs.forEach((u) => u());
   }, [conversations.map((c) => c.id).join(','), profile?.uid]);
-
-  // Track local App Lock PIN configuration
-  useEffect(() => {
-    return subscribeAppLockChange(() => {
-      setPinConfigured(hasAppLockPin());
-    });
-  }, []);
 
   // Track per-conversation auto-saved drafts
   useEffect(() => {
@@ -753,18 +740,6 @@ export default function MainChatPage() {
               <Shield className="w-3.5 h-3.5" />
               <span className="hidden xl:inline">{t('common.admin')}</span>
             </Link>
-          )}
-
-          {pinConfigured && !window.chatlyDesktop?.windowMinimize && (
-            <button
-              type="button"
-              onClick={() => setAppLocked(true)}
-              title={t('appLock.lockShortcutTooltip')}
-              aria-label={t('appLock.lockShortcutTooltip')}
-              className="p-2 rounded-xl text-[#6E6E68] dark:text-[#9A9A92] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] hover:text-[#2563EB] dark:hover:text-[#60A5FA] transition-colors cursor-pointer"
-            >
-              <Lock className="w-4 h-4" />
-            </button>
           )}
 
           <Link

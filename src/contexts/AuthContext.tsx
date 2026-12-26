@@ -74,6 +74,8 @@ interface AuthContextValue {
   privateInfo: UserPrivateInfo | null;
   isAdmin: boolean;
   banRecord: BannedUserRecord | null;
+  kickNotice: KickNotice | null;
+  dismissKickNotice: () => void;
   deletionRecord: AccountDeletionRecord | null;
   deletionNoticeDismissed: boolean;
   dismissDeletionNotice: () => void;
@@ -91,6 +93,34 @@ interface AuthContextValue {
   refreshPrivateInfo: () => Promise<void>;
 }
 
+export interface KickNotice {
+  kind: 'admin_kick' | 'group_kick' | 'group_ban';
+  title: string;
+  message: string;
+}
+
+const KICK_NOTICE_STORAGE_KEY = 'chatly_kick_notice_v1';
+
+function readStoredKickNotice(): KickNotice | null {
+  try {
+    const raw = sessionStorage.getItem(KICK_NOTICE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<KickNotice>;
+    if (
+      (parsed.kind === 'admin_kick' ||
+        parsed.kind === 'group_kick' ||
+        parsed.kind === 'group_ban') &&
+      typeof parsed.title === 'string' &&
+      typeof parsed.message === 'string'
+    ) {
+      return { kind: parsed.kind, title: parsed.title, message: parsed.message };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 const EMPTY_FRIEND_IDS = new Set<string>();
 
 const AuthContext = createContext<AuthContextValue>({
@@ -106,6 +136,8 @@ const AuthContext = createContext<AuthContextValue>({
   privateInfo: null,
   isAdmin: false,
   banRecord: null,
+  kickNotice: null,
+  dismissKickNotice: () => {},
   deletionRecord: null,
   deletionNoticeDismissed: false,
   dismissDeletionNotice: () => {},
@@ -152,10 +184,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [primaryProfileForSync, setPrimaryProfileForSync] = useState<UserPublicProfile | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [banRecord, setBanRecord] = useState<BannedUserRecord | null>(null);
+  const [kickNotice, setKickNoticeState] = useState<KickNotice | null>(() => readStoredKickNotice());
   const [deletionRecord, setDeletionRecord] = useState<AccountDeletionRecord | null>(null);
   const [deletionNoticeDismissed, setDeletionNoticeDismissed] = useState(false);
   const [purgingDeletedAccount, setPurgingDeletedAccount] = useState(false);
   const [profileLoaded, setProfileLoaded] = useState(false);
+  const setKickNotice = useCallback((notice: KickNotice | null) => {
+    setKickNoticeState(notice);
+    try {
+      if (notice) {
+        sessionStorage.setItem(KICK_NOTICE_STORAGE_KEY, JSON.stringify(notice));
+      } else {
+        sessionStorage.removeItem(KICK_NOTICE_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [blockedUsers, setBlockedUsers] = useState<BlockedUserRecord[]>([]);
   const [friends, setFriends] = useState<FriendRecord[]>([]);
   const [friendRequests, setFriendRequests] = useState<FriendRequestRecord[]>([]);
@@ -526,24 +571,48 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // ignore storage failures
     }
 
+    let kickHandled = false;
+    let initialKickSnapshotSeen = false;
+    let baselineKickedMs = 0;
+    let latestKickReason: string | undefined;
+
+    const getIsVi = () => {
+      try {
+        return localStorage.getItem('chatly_language') === 'vi';
+      } catch {
+        return false;
+      }
+    };
+
     const forceKickSignOut = (reason?: string) => {
+      if (kickHandled) return;
+      kickHandled = true;
       try {
         sessionStorage.removeItem(sessionKey);
       } catch {
         // ignore
       }
-      const isVi = (() => {
-        try {
-          return localStorage.getItem('chatly_language') === 'vi';
-        } catch {
-          return false;
-        }
-      })();
-      showToastRef.current(
-        isVi ? 'Bạn đã bị quản trị viên đăng xuất' : 'Signed out by administrator',
-        'error',
-        reason || (isVi ? 'Vui lòng đăng nhập lại để tiếp tục.' : 'Please sign in again to continue.')
-      );
+      const isVi = getIsVi();
+      const title = isVi
+        ? 'Bạn đã bị quản trị viên đăng xuất'
+        : 'Signed out by administrator';
+      const resolvedReason =
+        reason ||
+        latestKickReason ||
+        (isVi
+          ? 'Vui lòng đăng nhập lại để tiếp tục sử dụng Chatly.'
+          : 'Please sign in again to continue using Chatly.');
+      setKickNotice({
+        kind: 'admin_kick',
+        title,
+        message: resolvedReason,
+      });
+      showToastRef.current(title, 'error', resolvedReason);
+      triggerDesktopAlert(title, resolvedReason, {
+        force: true,
+        tag: `admin_kick_${uid}`,
+        requireInteraction: true,
+      });
       deleteDeviceSession(uid, currentSessionId)
         .catch(() => {})
         .finally(() => {
@@ -560,7 +629,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const unsubKick = subscribeOwnKick(uid, (record) => {
       const kickedMs = record?.kickedAt?.toMillis?.() || 0;
-      if (kickedMs > sessionStartedAt) {
+      if (record?.reason) {
+        latestKickReason = record.reason;
+      }
+      if (!initialKickSnapshotSeen) {
+        initialKickSnapshotSeen = true;
+        baselineKickedMs = kickedMs;
+        // Allow small client/server clock skew without re-kicking an old pre-login marker
+        if (kickedMs > sessionStartedAt + 2000) {
+          forceKickSignOut(record?.reason);
+        }
+        return;
+      }
+      if (kickedMs > 0 && kickedMs !== baselineKickedMs) {
+        baselineKickedMs = kickedMs;
         forceKickSignOut(record?.reason);
       }
     });
@@ -575,6 +657,45 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const unsubSystemAlerts = subscribeOneTimeSystemAlerts(
       uid,
       (alert) => {
+        const isVi = getIsVi();
+
+        if (
+          alert.type === 'system' &&
+          alert.conversationId &&
+          (alert.title.startsWith('Removed from ') || alert.title.startsWith('Banned from '))
+        ) {
+          const isBan = alert.title.startsWith('Banned from ');
+          const groupName = alert.title.replace(/^(Removed from |Banned from )/, '').trim() || (isVi ? 'nhóm' : 'group');
+          const noticeTitle = isBan
+            ? isVi
+              ? `Bạn đã bị cấm khỏi "${groupName}"`
+              : `Banned from "${groupName}"`
+            : isVi
+              ? `Bạn đã bị mời ra khỏi "${groupName}"`
+              : `Removed from "${groupName}"`;
+          const noticeMessage = alert.content || (
+            isBan
+              ? isVi
+                ? 'Quản trị viên nhóm đã cấm bạn khỏi nhóm này.'
+                : 'A group admin banned you from this group.'
+              : isVi
+                ? 'Quản trị viên nhóm đã mời bạn ra khỏi nhóm này.'
+                : 'A group admin removed you from this group.'
+          );
+          setKickNotice({
+            kind: isBan ? 'group_ban' : 'group_kick',
+            title: noticeTitle,
+            message: noticeMessage,
+          });
+          showToastRef.current(noticeTitle, 'error', noticeMessage);
+          triggerDesktopAlert(noticeTitle, noticeMessage, {
+            force: true,
+            tag: `group_kick_${alert.conversationId}`,
+            requireInteraction: true,
+          });
+          return;
+        }
+
         const openTarget =
           alert.type === 'mention' && alert.conversationId
             ? () => {
@@ -595,13 +716,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                   );
                 }
               : undefined;
-        const isVi = (() => {
-          try {
-            return localStorage.getItem('chatly_language') === 'vi';
-          } catch {
-            return false;
-          }
-        })();
         const toastTitle =
           alert.type === 'mention'
             ? isVi
@@ -747,6 +861,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         privateInfo,
         isAdmin: effectiveIsAdmin,
         banRecord,
+        kickNotice,
+        dismissKickNotice: () => setKickNotice(null),
         deletionRecord,
         deletionNoticeDismissed,
         dismissDeletionNotice: () => setDeletionNoticeDismissed(true),

@@ -1,11 +1,15 @@
 const STORAGE_KEY = 'chatly_app_lock_v1';
-const SESSION_LOCK_KEY = 'chatly_app_locked_state';
+const LOCK_STATE_KEY = 'chatly_app_locked_state';
 const EVENT_NAME = 'chatly-app-lock-change';
 
 interface StoredAppLockConfig {
   salt: string;
   hash: string;
-  autoLockMinutes: number; // 0 = manual only
+  autoLockMinutes: number; // kept for backward compatibility (unused)
+}
+
+export function isAppLockSupported(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.chatlyDesktop?.isDesktop);
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -34,10 +38,7 @@ function readConfig(): StoredAppLockConfig | null {
       return {
         salt: parsed.salt,
         hash: parsed.hash,
-        autoLockMinutes:
-          typeof parsed.autoLockMinutes === 'number' && parsed.autoLockMinutes >= 0
-            ? parsed.autoLockMinutes
-            : 0,
+        autoLockMinutes: 0,
       };
     }
     return null;
@@ -64,33 +65,18 @@ export function subscribeAppLockChange(listener: () => void): () => void {
 }
 
 export function hasAppLockPin(): boolean {
+  if (!isAppLockSupported()) return false;
   return Boolean(readConfig());
-}
-
-export function getAppLockAutoMinutes(): number {
-  return readConfig()?.autoLockMinutes ?? 0;
-}
-
-export function setAppLockAutoMinutes(minutes: number): void {
-  const existing = readConfig();
-  if (!existing) return;
-  const safe = [0, 1, 5, 15, 30].includes(minutes) ? minutes : 0;
-  try {
-    window.localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({ ...existing, autoLockMinutes: safe })
-    );
-    emitChange();
-  } catch {
-    // ignore
-  }
 }
 
 export function isValidPinFormat(pin: string): boolean {
   return /^\d{4,6}$/.test(pin);
 }
 
-export async function setAppLockPin(pin: string, autoLockMinutes = 5): Promise<void> {
+export async function setAppLockPin(pin: string): Promise<void> {
+  if (!isAppLockSupported()) {
+    throw new Error('App Lock is only supported in the Chatly desktop app.');
+  }
   if (!isValidPinFormat(pin)) {
     throw new Error('PIN must be 4 to 6 digits.');
   }
@@ -98,10 +84,9 @@ export async function setAppLockPin(pin: string, autoLockMinutes = 5): Promise<v
   crypto.getRandomValues(saltBytes);
   const salt = bytesToHex(saltBytes);
   const hash = await hashPinWithSalt(pin, salt);
-  const safeMinutes = [0, 1, 5, 15, 30].includes(autoLockMinutes) ? autoLockMinutes : 0;
   window.localStorage.setItem(
     STORAGE_KEY,
-    JSON.stringify({ salt, hash, autoLockMinutes: safeMinutes })
+    JSON.stringify({ salt, hash, autoLockMinutes: 0 })
   );
   setAppLocked(false);
   emitChange();
@@ -118,7 +103,8 @@ export async function verifyAppLockPin(pin: string): Promise<boolean> {
 export function removeAppLockPin(): void {
   try {
     window.localStorage.removeItem(STORAGE_KEY);
-    window.sessionStorage.removeItem(SESSION_LOCK_KEY);
+    window.localStorage.removeItem(LOCK_STATE_KEY);
+    window.sessionStorage.removeItem(LOCK_STATE_KEY);
     emitChange();
   } catch {
     // ignore
@@ -126,9 +112,9 @@ export function removeAppLockPin(): void {
 }
 
 export function isAppLocked(): boolean {
-  if (!hasAppLockPin()) return false;
+  if (!isAppLockSupported() || !hasAppLockPin()) return false;
   try {
-    return window.sessionStorage.getItem(SESSION_LOCK_KEY) === '1';
+    return window.localStorage.getItem(LOCK_STATE_KEY) === '1';
   } catch {
     return false;
   }
@@ -136,10 +122,11 @@ export function isAppLocked(): boolean {
 
 export function setAppLocked(locked: boolean): void {
   try {
-    if (locked && hasAppLockPin()) {
-      window.sessionStorage.setItem(SESSION_LOCK_KEY, '1');
+    if (locked && isAppLockSupported() && hasAppLockPin()) {
+      window.localStorage.setItem(LOCK_STATE_KEY, '1');
     } else {
-      window.sessionStorage.removeItem(SESSION_LOCK_KEY);
+      window.localStorage.removeItem(LOCK_STATE_KEY);
+      window.sessionStorage.removeItem(LOCK_STATE_KEY);
     }
     emitChange();
   } catch {

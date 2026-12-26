@@ -1440,7 +1440,7 @@ export const TRANSLATIONS: Record<AppLanguage, Record<string, string>> = {
 
     // App Lock (PIN)
     'appLock.settingsTitle': 'App Lock (PIN)',
-    'appLock.settingsDesc': 'Protect Chatly on this device with a local 4–6 digit PIN screen lock. Only a salted hash is stored in your browser.',
+    'appLock.settingsDesc': 'Desktop app only. Protects Chatly with a local 4–6 digit PIN. Locks only when you close the window, click Lock, or press Ctrl+L — never when switching windows.',
     'appLock.enableBtn': 'Set PIN',
     'appLock.changeBtn': 'Change PIN',
     'appLock.disableBtn': 'Remove PIN',
@@ -3045,7 +3045,7 @@ export const TRANSLATIONS: Record<AppLanguage, Record<string, string>> = {
 
     // App Lock (PIN)
     'appLock.settingsTitle': 'Khóa ứng dụng (Mã PIN)',
-    'appLock.settingsDesc': 'Khóa nhanh màn hình Chatly trên thiết bị này bằng mã PIN 4–6 số (chỉ lưu mã băm cục bộ trên trình duyệt).',
+    'appLock.settingsDesc': 'Chỉ hỗ trợ trên app Chatly desktop. Khóa bằng mã PIN 4–6 số cục bộ. Chỉ khóa khi đóng cửa sổ, bấm Lock hoặc nhấn Ctrl+L — không khóa khi chuyển sang cửa sổ khác.',
     'appLock.enableBtn': 'Đặt mã PIN',
     'appLock.changeBtn': 'Đổi mã PIN',
     'appLock.disableBtn': 'Tắt mã PIN',

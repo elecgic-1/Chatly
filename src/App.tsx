@@ -8,6 +8,7 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { CallProvider } from './contexts/CallContext';
 import { UpdateNotifier } from './components/common/UpdateNotifier';
 import { AppLockOverlay } from './components/common/AppLockOverlay';
+import { KickNoticeModal } from './components/common/KickNoticeModal';
 import { DesktopTitleBar, hasDesktopWindowControls } from './components/common/DesktopTitleBar';
 import { DesktopDownloadTray } from './components/common/DesktopDownloadTray';
 import { AppRoutes } from './routes/AppRoutes';
@@ -56,6 +57,7 @@ export default function App() {
                   <UpdateNotifier />
                   <DesktopDownloadTray />
                   <AppLockOverlay />
+                  <KickNoticeModal />
                 </BrowserRouter>
               </CallProvider>
             </AuthProvider>

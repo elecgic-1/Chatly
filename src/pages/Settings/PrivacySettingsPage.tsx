@@ -25,11 +25,10 @@ import {
 import { unhideAllHiddenConversations } from '../../services/conversations/conversationService';
 import type { CallPrivacyScope, PrivacyScope } from '../../types/chatly';
 import {
-  getAppLockAutoMinutes,
   hasAppLockPin,
+  isAppLockSupported,
   isValidPinFormat,
   removeAppLockPin,
-  setAppLockAutoMinutes,
   setAppLocked,
   setAppLockPin,
   subscribeAppLockChange,
@@ -41,8 +40,8 @@ export default function PrivacySettingsPage() {
   const { t } = useLanguage();
   const { showToast } = useToast();
 
+  const appLockSupported = isAppLockSupported();
   const [pinEnabled, setPinEnabled] = useState(() => hasAppLockPin());
-  const [autoLockMin, setAutoLockMin] = useState(() => getAppLockAutoMinutes());
   const [showPinForm, setShowPinForm] = useState(false);
   const [newPin, setNewPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
@@ -52,11 +51,11 @@ export default function PrivacySettingsPage() {
   const [removingHiddenPin, setRemovingHiddenPin] = useState(false);
 
   useEffect(() => {
+    if (!appLockSupported) return;
     return subscribeAppLockChange(() => {
       setPinEnabled(hasAppLockPin());
-      setAutoLockMin(getAppLockAutoMinutes());
     });
-  }, []);
+  }, [appLockSupported]);
 
   if (!profile) return null;
 
@@ -73,7 +72,7 @@ export default function PrivacySettingsPage() {
     }
     setSavingPin(true);
     try {
-      await setAppLockPin(newPin, autoLockMin || 5);
+      await setAppLockPin(newPin);
       setNewPin('');
       setConfirmPin('');
       setShowPinForm(false);
@@ -159,7 +158,8 @@ export default function PrivacySettingsPage() {
           </Link>
         </div>
 
-        {/* Local App Lock (PIN) */}
+        {/* Local App Lock (PIN) - Desktop App only */}
+        {appLockSupported && (
         <section className="rounded-2xl border border-[#E4E4E0] dark:border-[#282825] bg-white dark:bg-[#181816] p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
             <div className="flex items-start gap-2.5 min-w-0">
@@ -210,30 +210,6 @@ export default function PrivacySettingsPage() {
               )}
             </div>
           </div>
-
-          {pinEnabled && (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t border-[#E4E4E0] dark:border-[#282825]">
-              <span className="text-xs font-medium text-[#6E6E68] dark:text-[#9A9A92]">
-                {t('appLock.autoLockLabel')}
-              </span>
-              <select
-                value={autoLockMin}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  setAutoLockMin(val);
-                  setAppLockAutoMinutes(val);
-                }}
-                className="rounded-xl border border-[#E4E4E0] dark:border-[#2C2C28] bg-[#F7F7F5] dark:bg-[#0C0C0B] px-3 py-1.5 text-xs font-medium text-[#141413] dark:text-[#F5F4F0] focus:outline-none focus:border-[#2563EB]"
-              >
-                <option value={0}>{t('appLock.autoManual')}</option>
-                {[1, 5, 15, 30].map((m) => (
-                  <option key={m} value={m}>
-                    {t('appLock.autoMinutes', { min: m })}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
 
           {showPinForm && (
             <form
@@ -300,6 +276,7 @@ export default function PrivacySettingsPage() {
             </form>
           )}
         </section>
+        )}
 
         {/* Hidden Chat PIN */}
         {(() => {

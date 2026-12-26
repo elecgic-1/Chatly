@@ -4,9 +4,9 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { logoutCurrentUser } from '../../services/auth/authService';
 import {
-  getAppLockAutoMinutes,
   hasAppLockPin,
   isAppLocked,
+  isAppLockSupported,
   removeAppLockPin,
   setAppLocked,
   subscribeAppLockChange,
@@ -17,22 +17,23 @@ import { ChatlyLogo } from './ChatlyLogo';
 export function AppLockOverlay() {
   const { firebaseUser } = useAuth();
   const { t } = useLanguage();
+  const supported = isAppLockSupported();
   const [locked, setLocked] = useState(() => isAppLocked());
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const idleTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    if (!supported) return;
     return subscribeAppLockChange(() => {
       setLocked(isAppLocked());
     });
-  }, []);
+  }, [supported]);
 
-  // Quick lock shortcut: Ctrl+L / Cmd+L (web & desktop) + Electron IPC trigger
+  // Quick lock shortcut: Ctrl+L / Cmd+L (desktop app only) + Electron IPC trigger (close window / Lock button / Ctrl+L)
   useEffect(() => {
-    if (!firebaseUser) return;
+    if (!supported || !firebaseUser) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         (e.ctrlKey || e.metaKey) &&
@@ -56,32 +57,7 @@ export function AppLockOverlay() {
       window.removeEventListener('keydown', onKeyDown);
       unsubDesktop?.();
     };
-  }, [firebaseUser]);
-
-  // Auto-lock on idle when configured
-  useEffect(() => {
-    if (!firebaseUser || locked || !hasAppLockPin()) return;
-    const minutes = getAppLockAutoMinutes();
-    if (!minutes || minutes <= 0) return;
-
-    const resetTimer = () => {
-      if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
-      idleTimerRef.current = window.setTimeout(() => {
-        if (hasAppLockPin()) {
-          setAppLocked(true);
-        }
-      }, minutes * 60_000);
-    };
-
-    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'mousemove', 'touchstart'];
-    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
-    resetTimer();
-
-    return () => {
-      if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
-      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
-    };
-  }, [firebaseUser, locked]);
+  }, [supported, firebaseUser]);
 
   useEffect(() => {
     if (locked) {
@@ -91,7 +67,7 @@ export function AppLockOverlay() {
     }
   }, [locked]);
 
-  if (!firebaseUser || !locked || !hasAppLockPin()) {
+  if (!supported || !firebaseUser || !locked || !hasAppLockPin()) {
     return null;
   }
 

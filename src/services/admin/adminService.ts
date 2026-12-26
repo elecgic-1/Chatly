@@ -932,7 +932,18 @@ export async function kickUserAdmin(
   const trimmedReason = (reason ?? '').trim().slice(0, 300);
   let revokedCount = 0;
   try {
-    // 1. Mark all active device sessions as revoked (triggers immediate sign-out on clients).
+    // 1. Write kickedUsers marker FIRST so clients receive the exact reason before session revocation redirects them.
+    const kickPayload: Record<string, unknown> = {
+      uid: target.uid,
+      username: target.username.slice(0, 24),
+      displayName: target.displayName.slice(0, 60),
+      kickedBy: actorUid,
+      kickedAt: serverTimestamp(),
+    };
+    if (trimmedReason) kickPayload.reason = trimmedReason;
+    await setDoc(doc(db, 'kickedUsers', target.uid), kickPayload);
+
+    // 2. Mark all active device sessions as revoked (triggers immediate sign-out on clients).
     const sessionsSnap = await getDocs(collection(db, 'users', target.uid, 'sessions'));
     if (!sessionsSnap.empty) {
       const batch = writeBatch(db);
@@ -946,17 +957,6 @@ export async function kickUserAdmin(
         await batch.commit();
       }
     }
-
-    // 2. Write kickedUsers marker so even clients without a registered session sign out immediately.
-    const kickPayload: Record<string, unknown> = {
-      uid: target.uid,
-      username: target.username.slice(0, 24),
-      displayName: target.displayName.slice(0, 60),
-      kickedBy: actorUid,
-      kickedAt: serverTimestamp(),
-    };
-    if (trimmedReason) kickPayload.reason = trimmedReason;
-    await setDoc(doc(db, 'kickedUsers', target.uid), kickPayload);
 
     await logAdminAction({
       actorUid,

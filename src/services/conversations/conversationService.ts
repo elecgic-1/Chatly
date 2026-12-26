@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  addDoc,
   getDoc,
   getDocs,
   setDoc,
@@ -355,6 +356,18 @@ export async function kickGroupMember(params: {
       `${cleanActor} removed ${cleanTarget}`
     );
 
+    const cleanGroupName = (conv.groupName || 'group chat').trim().slice(0, 80) || 'group chat';
+    await addDoc(collection(db, 'notifications'), {
+      userId: params.targetUid,
+      senderId: params.actorUid,
+      type: 'system',
+      title: `Removed from ${cleanGroupName}`.slice(0, 120),
+      content: `${cleanActor} removed you from ${cleanGroupName}.`.slice(0, 400),
+      conversationId: params.conversationId,
+      isRead: false,
+      createdAt: serverTimestamp(),
+    }).catch(() => {});
+
     const remaining = (conv.participants || []).filter((id) => id !== params.targetUid);
     const updatePayload: Record<string, unknown> = {
       participants: remaining,
@@ -415,6 +428,18 @@ export async function banGroupMember(params: {
       cleanActor,
       `${cleanActor} banned ${cleanTarget} from the group`
     );
+
+    const cleanGroupName = (conv.groupName || 'group chat').trim().slice(0, 80) || 'group chat';
+    await addDoc(collection(db, 'notifications'), {
+      userId: params.targetUid,
+      senderId: params.actorUid,
+      type: 'system',
+      title: `Banned from ${cleanGroupName}`.slice(0, 120),
+      content: `${cleanActor} banned you from ${cleanGroupName}.`.slice(0, 400),
+      conversationId: params.conversationId,
+      isRead: false,
+      createdAt: serverTimestamp(),
+    }).catch(() => {});
 
     const remaining = (conv.participants || []).filter((id) => id !== params.targetUid);
     const nextBanned = Array.from(new Set([...(conv.bannedMemberIds || []), params.targetUid])).slice(0, 50);

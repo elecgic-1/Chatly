@@ -441,8 +441,8 @@ function setupPowerMonitor() {
       mainWindow.webContents.send('chatly:quick-lock');
     }
   };
-  powerMonitor.on('lock-screen', () => emitPowerState('locked', true));
-  powerMonitor.on('suspend', () => emitPowerState('suspended', true));
+  powerMonitor.on('lock-screen', () => emitPowerState('locked', false));
+  powerMonitor.on('suspend', () => emitPowerState('suspended', false));
   powerMonitor.on('unlock-screen', () => emitPowerState('unlocked', false));
   powerMonitor.on('resume', () => emitPowerState('resumed', false));
 }
@@ -3006,9 +3006,12 @@ function createMainWindow() {
     }
   });
 
-  // Hide to System Tray on close (Zalo PC behavior) unless explicitly quitting
+  // Lock on window close and hide to System Tray (Zalo PC behavior) unless explicitly quitting
   mainWindow.on('close', (event) => {
     persistWindowState(mainWindow);
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('chatly:quick-lock');
+    }
     if (!isQuitting) {
       event.preventDefault();
       mainWindow.hide();
