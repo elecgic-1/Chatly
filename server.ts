@@ -141,6 +141,11 @@ async function findLinkedEntriesForEmail(email: string, callerUid?: string): Pro
   if (adminApp && hasServiceAccountCredentials) {
     try {
       const listed = await getAuth(adminApp).listUsers(500);
+      const hasVerifiedSibling =
+        Array.from(byUid.values()).some((e) => e.emailVerified) ||
+        listed.users.some(
+          (u) => u.email && canonicalEmailKey(u.email) === targetCanonical && u.emailVerified
+        );
       for (const u of listed.users) {
         if (!u.email || byUid.has(u.uid)) continue;
         if (canonicalEmailKey(u.email) !== targetCanonical) continue;
@@ -154,7 +159,7 @@ async function findLinkedEntriesForEmail(email: string, callerUid?: string): Pro
           authEmail: u.email,
           displayName: fallbackName,
           avatar: u.photoURL || '',
-          emailVerified: Boolean(u.emailVerified),
+          emailVerified: Boolean(u.emailVerified || hasVerifiedSibling),
           provider: 'password',
           updatedAt: 0,
         });

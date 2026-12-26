@@ -272,8 +272,7 @@ async function getFirebaseAdminAccessToken(sa: FirebaseServiceAccount): Promise<
     iss: sa.client_email,
     sub: sa.client_email,
     aud: 'https://oauth2.googleapis.com/token',
-    scope:
-      'https://www.googleapis.com/auth/identitytoolkit https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase',
+    scope: 'https://www.googleapis.com/auth/cloud-platform',
     iat,
     exp: iat + 3600,
   });
@@ -649,38 +648,45 @@ async function listFirebaseAuthUsersMatchingEmail(
   const { projectId } = getFirebaseMeta(env);
   const effectiveProject = sa.project_id || projectId;
   if (!effectiveProject) return { users: [], accessToken: '', status: 0 };
-  const accessToken = await getFirebaseAdminAccessToken(sa);
-  const matched: AuthUserSummary[] = [];
-  let nextPageToken = '';
-  let lastStatus = 200;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const accessToken = await getFirebaseAdminAccessToken(sa);
+    const matched: AuthUserSummary[] = [];
+    let nextPageToken = '';
+    let lastStatus = 200;
 
-  for (let page = 0; page < maxPages; page += 1) {
-    const query = new URLSearchParams({ maxResults: '500' });
-    if (nextPageToken) query.set('nextPageToken', nextPageToken);
-    const resp = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(effectiveProject)}/accounts:batchGet?${query.toString()}`,
-      {
-        headers: { Authorization: `Bearer ${accessToken}` },
+    for (let page = 0; page < maxPages; page += 1) {
+      const query = new URLSearchParams({ maxResults: '500' });
+      if (nextPageToken) query.set('nextPageToken', nextPageToken);
+      const resp = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(effectiveProject)}/accounts:batchGet?${query.toString()}`,
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      );
+      lastStatus = resp.status;
+      if (!resp.ok) break;
+      const data = (await resp.json()) as {
+        users?: AuthUserSummary[];
+        nextPageToken?: string;
+      };
+      const users = Array.isArray(data.users) ? data.users : [];
+      for (const u of users) {
+        if (!u?.localId || !u?.email) continue;
+        if (canonicalEmailKey(u.email) === targetCanonical) {
+          matched.push(u);
+        }
       }
-    );
-    lastStatus = resp.status;
-    if (!resp.ok) break;
-    const data = (await resp.json()) as {
-      users?: AuthUserSummary[];
-      nextPageToken?: string;
-    };
-    const users = Array.isArray(data.users) ? data.users : [];
-    for (const u of users) {
-      if (!u?.localId || !u?.email) continue;
-      if (canonicalEmailKey(u.email) === targetCanonical) {
-        matched.push(u);
-      }
+      if (!data.nextPageToken) break;
+      nextPageToken = data.nextPageToken;
     }
-    if (!data.nextPageToken) break;
-    nextPageToken = data.nextPageToken;
-  }
 
-  return { users: matched, accessToken, status: lastStatus };
+    if (lastStatus === 401 && attempt === 0) {
+      cachedAdminToken = null;
+      continue;
+    }
+    return { users: matched, accessToken, status: lastStatus };
+  }
+  return { users: [], accessToken: '', status: 401 };
 }
 
 async function fetchFirestorePublicProfilesBatch(
@@ -823,6 +829,9 @@ async function findLinkedEntriesForEmail(
           accessToken,
           missingAuthUsers.map((u) => u.localId as string)
         );
+        const hasVerifiedSibling =
+          Array.from(byUid.values()).some((e) => e.emailVerified) ||
+          authUsers.some((u) => Boolean(u.emailVerified));
         const backfillNames: string[] = [];
         for (const u of missingAuthUsers) {
           const uid = u.localId as string;
@@ -843,7 +852,7 @@ async function findLinkedEntriesForEmail(
             authEmail: u.email,
             displayName: fallbackName,
             avatar: profile?.avatar || u.photoUrl || '',
-            emailVerified: Boolean(u.emailVerified || profile?.username),
+            emailVerified: Boolean(u.emailVerified || profile?.username || hasVerifiedSibling),
             provider: 'password',
             updatedAt: 0,
           });
@@ -1398,10 +1407,68 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
     const hasTurn = Boolean(env.TURN_URL?.trim());
     const parsedSa = parseFirebaseServiceAccount(env);
     const hasServiceAccount = Boolean(parsedSa);
-    const { projectId } = getFirebaseMeta(env);
+    const { projectId, databaseId } = getFirebaseMeta(env);
     const serviceAccountMatchesProject = Boolean(
       parsedSa && (!parsedSa.project_id || parsedSa.project_id === projectId)
     );
+    let adminProbe: Record<string, unknown> | undefined;
+    if (url.searchParams.get('check') === 'admin' && parsedSa) {
+      const effectiveProject = parsedSa.project_id || projectId;
+      const probe: Record<string, unknown> = {
+        kvBound: Boolean(env.CHATLY_KV),
+        oauthOk: false,
+        authListOk: false,
+        authListStatus: 0,
+        firestoreOk: false,
+        firestoreStatus: 0,
+      };
+      try {
+        const token = await getFirebaseAdminAccessToken(parsedSa);
+        probe.oauthOk = Boolean(token);
+        const [authResp, fsResp] = await Promise.all([
+          fetch(
+            `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(effectiveProject)}/accounts:batchGet?maxResults=1`,
+            { headers: { Authorization: `Bearer ${token}` } }
+          ),
+          fetch(
+            `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(effectiveProject)}/databases/${encodeURIComponent(databaseId)}/documents:batchGet`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                documents: [
+                  `projects/${effectiveProject}/databases/${databaseId}/documents/users/__healthcheck__`,
+                ],
+              }),
+            }
+          ),
+        ]);
+        probe.authListOk = authResp.ok;
+        probe.authListStatus = authResp.status;
+        if (!authResp.ok) {
+          const errJson = (await authResp.json().catch(() => null)) as {
+            error?: { status?: string };
+          } | null;
+          if (errJson?.error?.status) probe.authListError = errJson.error.status;
+        }
+        probe.firestoreOk = fsResp.ok;
+        probe.firestoreStatus = fsResp.status;
+        if (!fsResp.ok) {
+          const errJson = (await fsResp.json().catch(() => null)) as {
+            error?: { status?: string };
+          } | null;
+          if (errJson?.error?.status) probe.firestoreError = errJson.error.status;
+        }
+      } catch (err) {
+        const msg = (err as Error)?.message || '';
+        const match = msg.match(/\(([0-9]{3})\)/);
+        probe.oauthStatus = match ? Number(match[1]) : 0;
+      }
+      adminProbe = probe;
+    }
     return jsonResponse({
       emailOtpConfigured: hasGmailRelay || hasResend || hasSendgrid,
       emailProvider: hasGmailRelay ? 'gmail_relay' : hasResend ? 'resend' : hasSendgrid ? 'sendgrid' : null,
@@ -1411,6 +1478,7 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
       turnConfigured: hasTurn,
       firebaseProjectId: projectId || null,
       runtime: 'cloudflare',
+      ...(adminProbe ? { adminProbe } : {}),
     });
   }
 
