@@ -1378,6 +1378,299 @@ async function startServer() {
     res.json({ purged: true, removedCount });
   });
 
+  // Wipe all Chatly data (@elecgic admin only; chunked across firestore, kv, finalize)
+  app.post('/api/admin/wipe-all-data', async (req, res) => {
+    const decoded = await verifyBearerToken(req);
+    if (!decoded) {
+      res.status(401).json({ message: 'Authentication required.' });
+      return;
+    }
+
+    const confirmText = typeof req.body?.confirmText === 'string' ? req.body.confirmText.trim() : '';
+    if (confirmText !== 'DELETE ALL CHATLY DATA') {
+      res.status(400).json({ message: 'Confirmation phrase must be exactly "DELETE ALL CHATLY DATA".' });
+      return;
+    }
+
+    const phase =
+      req.body?.phase === 'firestore' || req.body?.phase === 'kv' || req.body?.phase === 'finalize'
+        ? (req.body.phase as 'firestore' | 'kv' | 'finalize')
+        : '';
+    if (!phase) {
+      res.status(400).json({ message: 'Invalid wipe phase.' });
+      return;
+    }
+
+    const preserveConfigAndBuilds = req.body?.preserveConfigAndBuilds !== false;
+    const keepCurrentAdmin = req.body?.keepCurrentAdmin === true;
+    const groupIndexRaw = Number(req.body?.groupIndex);
+    const groupIndex = Number.isFinite(groupIndexRaw) && groupIndexRaw >= 0 ? Math.floor(groupIndexRaw) : 0;
+
+    if (!adminApp || !hasServiceAccountCredentials) {
+      res.status(503).json({
+        errorCode: 'SERVICE_ACCOUNT_REQUIRED',
+        message: 'FIREBASE_SERVICE_ACCOUNT_JSON must be configured to wipe all Chatly data.',
+      });
+      return;
+    }
+
+    const projectId = firebaseConfig.projectId || parsedServiceAccount?.project_id || '';
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    if (!projectId) {
+      res.status(500).json({ message: 'Firebase project ID is not configured.' });
+      return;
+    }
+
+    let accessToken = '';
+    try {
+      const tokenObj = await adminApp.options.credential?.getAccessToken();
+      accessToken = tokenObj?.access_token || '';
+      if (!accessToken) throw new Error('No access token returned.');
+    } catch {
+      res.status(500).json({ message: 'Failed to authenticate Firebase Admin service account.' });
+      return;
+    }
+
+    const docBase = `projects/${projectId}/databases/${databaseId}/documents`;
+    const firestoreBaseUrl = `https://firestore.googleapis.com/v1/${docBase}`;
+
+    let isCallerAdmin = false;
+    try {
+      const adminResp = await fetch(`${firestoreBaseUrl}/usernames/elecgic`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (adminResp.ok) {
+        const adminJson = (await adminResp.json()) as {
+          fields?: { uid?: { stringValue?: string } };
+        };
+        isCallerAdmin = adminJson?.fields?.uid?.stringValue === decoded.uid;
+      } else if (adminResp.status === 404) {
+        const dir = readDirectory();
+        isCallerAdmin = dir['elecgic']?.uid === decoded.uid;
+      }
+    } catch {
+      res.status(503).json({ message: 'Unable to verify administrator privileges.' });
+      return;
+    }
+
+    if (!isCallerAdmin) {
+      res.status(403).json({ message: 'Only the @elecgic administrator can wipe all Chatly data.' });
+      return;
+    }
+
+    const isProtectedDuringWipe = (docName: string, alwaysHoldAdmin: boolean): boolean => {
+      if (preserveConfigAndBuilds) {
+        if (docName.includes('/documents/adminConfig/') || docName.includes('/documents/desktopBuilds/')) {
+          return true;
+        }
+      }
+      if (alwaysHoldAdmin) {
+        if (docName.endsWith('/documents/usernames/elecgic')) return true;
+        if (
+          docName.endsWith(`/documents/users/${decoded.uid}`) ||
+          docName.includes(`/documents/users/${decoded.uid}/`)
+        ) {
+          return true;
+        }
+        if (
+          docName.endsWith(`/documents/accountProfiles/${decoded.uid}`) ||
+          docName.includes(`/documents/accountProfiles/${decoded.uid}/`)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const queryGroupDocNames = async (collectionId: string, limitCount = 200): Promise<string[]> => {
+      const resp = await fetch(`${firestoreBaseUrl}:runQuery`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId, allDescendants: true }],
+            select: { fields: [{ fieldPath: '__name__' }] },
+            limit: limitCount,
+          },
+        }),
+      });
+      if (!resp.ok) {
+        throw new Error(`Firestore query failed for ${collectionId} (HTTP ${resp.status})`);
+      }
+      const rows = (await resp.json()) as Array<{ document?: { name?: string } }>;
+      if (!Array.isArray(rows)) return [];
+      return rows.map((r) => r?.document?.name || '').filter(Boolean);
+    };
+
+    const commitDeletes = async (docNames: string[]): Promise<number> => {
+      if (docNames.length === 0) return 0;
+      const resp = await fetch(`${firestoreBaseUrl}:commit`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          writes: docNames.map((name) => ({ delete: name })),
+        }),
+      });
+      if (!resp.ok) {
+        throw new Error(`Firestore batch delete failed (HTTP ${resp.status})`);
+      }
+      return docNames.length;
+    };
+
+    const baseGroups = [
+      'private',
+      'blockedUsers',
+      'friends',
+      'sessions',
+      'profiles',
+      'members',
+      'messages',
+      'typing',
+      'candidates',
+      'chunks',
+      'friendRequests',
+      'notifications',
+      'groupInvites',
+      'userReports',
+      'scheduledMessages',
+      'bannedUsers',
+      'kickedUsers',
+      'adminLogs',
+      'accountDeletions',
+      'accountProfiles',
+      'calls',
+      'uploadedFiles',
+      'conversations',
+      'users',
+      'usernames',
+    ];
+    const groups = preserveConfigAndBuilds
+      ? baseGroups
+      : [...baseGroups, 'adminConfig', 'desktopBuilds'];
+
+    if (phase === 'firestore') {
+      let idx = groupIndex;
+      let firestoreDeleted = 0;
+      const toDelete: string[] = [];
+
+      try {
+        let scanned = 0;
+        while (idx < groups.length && scanned < 4 && toDelete.length < 200) {
+          const collectionId = groups[idx];
+          const names = await queryGroupDocNames(collectionId, 200);
+          scanned += 1;
+          const deletable = names.filter((n) => !isProtectedDuringWipe(n, true));
+          for (const n of deletable) {
+            if (toDelete.length < 200) toDelete.push(n);
+          }
+          if (deletable.length === 0 || names.length < 200) {
+            idx += 1;
+          } else {
+            break;
+          }
+        }
+        firestoreDeleted = await commitDeletes(toDelete);
+      } catch (err) {
+        res.status(500).json({ message: (err as Error)?.message || 'Failed to delete Firestore data.' });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        phase: 'firestore',
+        nextGroupIndex: idx,
+        totalGroups: groups.length,
+        hasMore: idx < groups.length,
+        firestoreDeleted,
+      });
+      return;
+    }
+
+    if (phase === 'kv') {
+      const dir = readDirectory();
+      const before = Object.keys(dir).length;
+      if (keepCurrentAdmin && dir['elecgic']?.uid === decoded.uid) {
+        writeDirectory({ elecgic: dir['elecgic'] });
+      } else {
+        writeDirectory({});
+      }
+      const after = keepCurrentAdmin && dir['elecgic']?.uid === decoded.uid ? 1 : 0;
+      const kvDeleted = Math.max(0, before - after) + otpStore.size + passwordOtpStore.size;
+      otpStore.clear();
+      passwordOtpStore.clear();
+      loginRateLimits.clear();
+      res.json({ ok: true, phase: 'kv', hasMore: false, kvDeleted });
+      return;
+    }
+
+    let authDeleted = 0;
+    let firestoreDeleted = 0;
+    try {
+      const listed = await getAuth(adminApp).listUsers(500);
+      const uidsToDelete = listed.users
+        .map((u) => u.uid)
+        .filter((uid) => uid !== decoded.uid);
+
+      if (uidsToDelete.length > 0) {
+        const result = await getAuth(adminApp).deleteUsers(uidsToDelete);
+        authDeleted += result.successCount;
+      }
+
+      if (listed.pageToken) {
+        res.json({
+          ok: true,
+          phase: 'finalize',
+          hasMore: true,
+          authDeleted,
+          firestoreDeleted,
+        });
+        return;
+      }
+
+      if (!keepCurrentAdmin) {
+        const adminDocsToDelete: string[] = [];
+        for (const sub of ['private', 'blockedUsers', 'friends', 'sessions', 'profiles']) {
+          const names = await queryGroupDocNames(sub, 50).catch(() => []);
+          for (const n of names) {
+            if (
+              n.includes(`/documents/users/${decoded.uid}/`) ||
+              n.includes(`/documents/accountProfiles/${decoded.uid}/`)
+            ) {
+              adminDocsToDelete.push(n);
+            }
+          }
+        }
+        adminDocsToDelete.push(
+          `${docBase}/users/${decoded.uid}`,
+          `${docBase}/accountProfiles/${decoded.uid}`,
+          `${docBase}/usernames/elecgic`
+        );
+        firestoreDeleted = await commitDeletes(adminDocsToDelete);
+        await getAuth(adminApp).deleteUser(decoded.uid).then(() => {
+          authDeleted += 1;
+        });
+      }
+    } catch (err) {
+      res.status(500).json({ message: (err as Error)?.message || 'Failed to finalize account deletion.' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      phase: 'finalize',
+      hasMore: false,
+      done: true,
+      authDeleted,
+      firestoreDeleted,
+    });
+  });
+
   // WebRTC ICE server configuration (STUN + optional TURN)
   app.get('/api/rtc/ice-servers', async (req, res) => {
     const decoded = await verifyBearerToken(req);

@@ -13,6 +13,7 @@ import {
   validateUsername,
 } from '../../utils/validation';
 import { completeGoogleUserSetup, logoutCurrentUser } from '../../services/auth/authService';
+import { firebaseConfig } from '../../services/firebase/config';
 
 export default function CompleteProfilePage() {
   const navigate = useNavigate();
@@ -175,7 +176,8 @@ export default function CompleteProfilePage() {
             <span className="min-w-0 break-words">
               {(() => {
                 if (error.includes('client is offline')) {
-                  return 'Không kết nối được Firestore database của chatly-d9690 (client is offline). Kiểm tra đã tạo database "(default)" trong Firebase Console chưa, hoặc gửi đúng tên Database ID.';
+                  const targetDb = firebaseConfig.firestoreDatabaseId || '(default)';
+                  return `Không kết nối được Firestore database "${targetDb}" của ${firebaseConfig.projectId} (client is offline). Kiểm tra đã tạo database "${targetDb}" trong Firebase Console chưa, hoặc gửi đúng tên Database ID.`;
                 }
                 try {
                   const parsed = JSON.parse(error) as { error?: string; path?: string };

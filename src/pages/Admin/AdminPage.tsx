@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowUpCircle,
   Ban,
@@ -46,6 +47,7 @@ import { UpdatePromptModal } from '../../components/common/UpdateNotifier';
 import { UserDetailModal } from '../../components/admin/UserDetailModal';
 import { AdminChatViewer } from '../../components/admin/AdminChatViewer';
 import { formatFileSize } from '../../utils/validation';
+import { logoutCurrentUser } from '../../services/auth/authService';
 import { isUserEffectivelyOnline } from '../../services/friends/friendService';
 import {
   ADMIN_USERNAME,
@@ -81,6 +83,8 @@ import {
   syncDesktopBuildsFromGithubAdmin,
   unbanUserAdmin,
   upsertDesktopBuildAdmin,
+  wipeAllChatlyDataAdmin,
+  type WipeAllDataProgress,
 } from '../../services/admin/adminService';
 import {
   HISTORICAL_DESKTOP_BUILDS,
@@ -142,6 +146,7 @@ export function AdminPage() {
   const { firebaseUser, profile, isAdmin } = useAuth();
   const { resolvedTheme, setTheme } = useTheme();
   const { showToast } = useToast();
+  const navigate = useNavigate();
   const { t, language } = useLanguage();
   const isVi = language === 'vi';
 
@@ -248,6 +253,15 @@ export function AdminPage() {
   const [deleteConvTarget, setDeleteConvTarget] = useState<Conversation | null>(null);
   const [deleteFileTarget, setDeleteFileTarget] = useState<UploadedFileRecord | null>(null);
   const [reportStatusFilter, setReportStatusFilter] = useState<'all' | UserReportStatus>('pending');
+
+  // Wipe all Chatly data modal
+  const [wipeModalOpen, setWipeModalOpen] = useState(false);
+  const [wipeConfirmText, setWipeConfirmText] = useState('');
+  const [wipePreserveConfig, setWipePreserveConfig] = useState(true);
+  const [wipeKeepCurrentAdmin, setWipeKeepCurrentAdmin] = useState(false);
+  const [wipeRunning, setWipeRunning] = useState(false);
+  const [wipeError, setWipeError] = useState('');
+  const [wipeProgress, setWipeProgress] = useState<WipeAllDataProgress | null>(null);
   const [reportNoteDrafts, setReportNoteDrafts] = useState<Record<string, string>>({});
   const [reportBusyId, setReportBusyId] = useState<string | null>(null);
   const [deleteReportTarget, setDeleteReportTarget] = useState<UserReportRecord | null>(null);
@@ -3054,6 +3068,42 @@ export function AdminPage() {
                       )}
                     </div>
                   )}
+
+                  {/* Danger Zone: Delete all Chatly data */}
+                  <section className="rounded-2xl border border-rose-500/35 bg-rose-500/[0.03] dark:bg-rose-950/15 p-5 sm:p-6 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-rose-500/12 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                          <AlertTriangle className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <h2 className="font-display text-base font-semibold text-rose-700 dark:text-rose-300">
+                            {isVi ? 'Xóa toàn bộ dữ liệu Chatly' : 'Delete all Chatly data'}
+                          </h2>
+                          <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92] mt-1 leading-relaxed">
+                            {isVi
+                              ? 'Xóa sạch người dùng (Firebase Auth), Firestore (hồ sơ, tin nhắn, nhóm, bạn bè, file tải lên, log) và danh bạ email/username trên Cloudflare KV.'
+                              : 'Permanently wipes Firebase Auth users, Firestore data (profiles, chats, groups, friends, uploaded files, logs), and the Cloudflare KV email/username directory.'}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWipeConfirmText('');
+                          setWipeError('');
+                          setWipeProgress(null);
+                          setWipePreserveConfig(true);
+                          setWipeKeepCurrentAdmin(false);
+                          setWipeModalOpen(true);
+                        }}
+                        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                        {isVi ? 'Delete all Chatly data' : 'Delete all Chatly data'}
+                      </button>
+                    </div>
+                  </section>
                 </div>
               )}
             </>
@@ -3440,6 +3490,221 @@ export function AdminPage() {
         onSkipVersion={() => setShowUpdatePreview(false)}
         onUpdateNow={() => setShowUpdatePreview(false)}
       />
+
+      {/* Delete All Chatly Data Confirmation Modal */}
+      {wipeModalOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[140] flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg rounded-2xl border border-rose-500/35 bg-[#FFFFFF] dark:bg-[#181816] p-5 sm:p-6 shadow-2xl space-y-4 animate-chatly-in"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-rose-500/12 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="font-display text-lg font-semibold text-rose-700 dark:text-rose-300">
+                      {isVi ? 'Delete all Chatly data' : 'Delete all Chatly data'}
+                    </h2>
+                    <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92] mt-0.5 leading-relaxed">
+                      {isVi
+                        ? 'Hành động này không thể hoàn tác. Mọi tài khoản, tin nhắn, nhóm, bạn bè và danh bạ trên KV sẽ bị xóa vĩnh viễn.'
+                        : 'This action cannot be undone. All accounts, messages, groups, friends, and KV directory entries will be permanently deleted.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={wipeRunning}
+                  onClick={() => setWipeModalOpen(false)}
+                  aria-label={t('common.close')}
+                  className="p-1.5 rounded-lg text-[#85847E] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] cursor-pointer disabled:opacity-40"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2.5 rounded-xl border border-[#E4E4E0] dark:border-[#2C2C28] bg-[#F7F7F5] dark:bg-[#0C0C0B] p-3.5 text-xs">
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={wipePreserveConfig}
+                    disabled={wipeRunning}
+                    onChange={(e) => setWipePreserveConfig(e.target.checked)}
+                    className="mt-0.5 accent-[#2563EB]"
+                  />
+                  <span className="text-[#141413] dark:text-[#F5F4F0] leading-relaxed">
+                    {isVi ? (
+                      <>
+                        Giữ lại <strong>adminConfig</strong> &amp; <strong>desktopBuilds</strong>{' '}
+                        (cấu hình app, version lock và lịch sử build CHLY-)
+                      </>
+                    ) : (
+                      <>
+                        Preserve <strong>adminConfig</strong> &amp; <strong>desktopBuilds</strong>{' '}
+                        (app settings, version locks, and CHLY- build history)
+                      </>
+                    )}
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={wipeKeepCurrentAdmin}
+                    disabled={wipeRunning}
+                    onChange={(e) => setWipeKeepCurrentAdmin(e.target.checked)}
+                    className="mt-0.5 accent-[#2563EB]"
+                  />
+                  <span className="text-[#141413] dark:text-[#F5F4F0] leading-relaxed">
+                    {isVi ? (
+                      <>
+                        Giữ lại tài khoản admin hiện tại (<strong>@{ADMIN_USERNAME}</strong>). Bỏ
+                        tích để xóa sạch hoàn toàn kể cả bạn (sau đó đăng ký lại @elecgic sẽ tự làm
+                        admin).
+                      </>
+                    ) : (
+                      <>
+                        Keep my current admin account (<strong>@{ADMIN_USERNAME}</strong>). Leave
+                        unchecked to delete everything including your account (re-registering
+                        @elecgic restores admin).
+                      </>
+                    )}
+                  </span>
+                </label>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-[#575652] dark:text-[#B4B3AC]">
+                  {isVi ? (
+                    <>
+                      Nhập chính xác{' '}
+                      <span className="font-mono font-semibold text-rose-600 dark:text-rose-400">
+                        DELETE ALL CHATLY DATA
+                      </span>{' '}
+                      để xác nhận:
+                    </>
+                  ) : (
+                    <>
+                      Type{' '}
+                      <span className="font-mono font-semibold text-rose-600 dark:text-rose-400">
+                        DELETE ALL CHATLY DATA
+                      </span>{' '}
+                      to confirm:
+                    </>
+                  )}
+                </label>
+                <input
+                  type="text"
+                  value={wipeConfirmText}
+                  disabled={wipeRunning}
+                  onChange={(e) => setWipeConfirmText(e.target.value)}
+                  placeholder="DELETE ALL CHATLY DATA"
+                  autoComplete="off"
+                  className="w-full rounded-xl border border-[#E4E4E0] dark:border-[#2C2C28] bg-[#F7F7F5] dark:bg-[#0C0C0B] px-3.5 py-2.5 text-sm font-mono focus:outline-none focus:border-rose-500 disabled:opacity-50"
+                />
+              </div>
+
+              {wipeProgress && (
+                <div className="rounded-xl border border-[#E4E4E0] dark:border-[#2C2C28] bg-[#F7F7F5] dark:bg-[#0C0C0B] p-3 text-xs space-y-1.5">
+                  <div className="flex items-center gap-2 font-semibold text-[#141413] dark:text-[#F5F4F0]">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-600 dark:text-rose-400" />
+                    <span>
+                      {wipeProgress.phase === 'firestore'
+                        ? isVi
+                          ? `Đang xóa Firestore (${Math.min(wipeProgress.groupIndex + 1, wipeProgress.totalGroups)}/${wipeProgress.totalGroups})...`
+                          : `Deleting Firestore (${Math.min(wipeProgress.groupIndex + 1, wipeProgress.totalGroups)}/${wipeProgress.totalGroups})...`
+                        : wipeProgress.phase === 'kv'
+                          ? isVi
+                            ? 'Đang xóa danh bạ Cloudflare KV...'
+                            : 'Deleting Cloudflare KV directory...'
+                          : isVi
+                            ? 'Đang xóa tài khoản Firebase Auth...'
+                            : 'Deleting Firebase Auth accounts...'}
+                    </span>
+                  </div>
+                  <p className="font-mono text-[11px] text-[#6E6E68] dark:text-[#9A9A92]">
+                    Firestore: {wipeProgress.firestoreDeleted} · KV: {wipeProgress.kvDeleted} ·
+                    Auth: {wipeProgress.authDeleted}
+                  </p>
+                </div>
+              )}
+
+              {wipeError && (
+                <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300 break-words">
+                  {wipeError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={wipeRunning}
+                  onClick={() => setWipeModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-[#DFDFDA] dark:border-[#2C2C28] text-xs font-semibold hover:bg-[#F4F4F1] dark:hover:bg-[#232320] cursor-pointer disabled:opacity-50"
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="button"
+                  disabled={wipeRunning || wipeConfirmText.trim() !== 'DELETE ALL CHATLY DATA'}
+                  onClick={async () => {
+                    setWipeError('');
+                    setWipeRunning(true);
+                    try {
+                      const result = await wipeAllChatlyDataAdmin({
+                        confirmText: wipeConfirmText.trim(),
+                        preserveConfigAndBuilds: wipePreserveConfig,
+                        keepCurrentAdmin: wipeKeepCurrentAdmin,
+                        onProgress: setWipeProgress,
+                      });
+                      setWipeModalOpen(false);
+                      showToast(
+                        isVi ? 'Đã xóa sạch dữ liệu Chatly' : 'All Chatly data deleted',
+                        'success',
+                        `Firestore: ${result.firestoreDeleted} · KV: ${result.kvDeleted} · Auth: ${result.authDeleted}`
+                      );
+                      if (result.keptCurrentAdmin) {
+                        await loadAll(true);
+                      } else {
+                        await logoutCurrentUser().catch(() => {});
+                        navigate('/register', { replace: true });
+                      }
+                    } catch (err: unknown) {
+                      setWipeError(
+                        (err as Error)?.message ||
+                          (isVi ? 'Không thể xóa dữ liệu.' : 'Failed to delete Chatly data.')
+                      );
+                    } finally {
+                      setWipeRunning(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {wipeRunning ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
+                  {wipeRunning
+                    ? isVi
+                      ? 'Đang xóa...'
+                      : 'Deleting...'
+                    : isVi
+                      ? 'Xóa vĩnh viễn tất cả'
+                      : 'Delete everything'}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

@@ -1202,3 +1202,124 @@ export async function sendBroadcastNotificationAdmin(params: {
     handleFirestoreError(err, OperationType.CREATE, 'notifications');
   }
 }
+
+export interface WipeAllDataProgress {
+  phase: 'firestore' | 'kv' | 'finalize';
+  firestoreDeleted: number;
+  kvDeleted: number;
+  authDeleted: number;
+  groupIndex: number;
+  totalGroups: number;
+}
+
+export interface WipeAllDataResult {
+  firestoreDeleted: number;
+  kvDeleted: number;
+  authDeleted: number;
+  keptCurrentAdmin: boolean;
+}
+
+export async function wipeAllChatlyDataAdmin(params: {
+  confirmText: string;
+  preserveConfigAndBuilds: boolean;
+  keepCurrentAdmin: boolean;
+  onProgress?: (progress: WipeAllDataProgress) => void;
+}): Promise<WipeAllDataResult> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Authentication required.');
+  }
+  const idToken = await user.getIdToken(true);
+
+  const callPhase = async (payload: Record<string, unknown>) => {
+    const resp = await fetch('/api/admin/wipe-all-data', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        confirmText: params.confirmText,
+        preserveConfigAndBuilds: params.preserveConfigAndBuilds,
+        keepCurrentAdmin: params.keepCurrentAdmin,
+        ...payload,
+      }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      hasMore?: boolean;
+      nextGroupIndex?: number;
+      totalGroups?: number;
+      firestoreDeleted?: number;
+      kvDeleted?: number;
+      authDeleted?: number;
+      message?: string;
+    };
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.message || `Wipe request failed (HTTP ${resp.status}).`);
+    }
+    return data;
+  };
+
+  let firestoreDeleted = 0;
+  let kvDeleted = 0;
+  let authDeleted = 0;
+  let groupIndex = 0;
+  let totalGroups = 25;
+
+  // Phase 1: Firestore
+  for (let pass = 0; pass < 60; pass += 1) {
+    params.onProgress?.({
+      phase: 'firestore',
+      firestoreDeleted,
+      kvDeleted,
+      authDeleted,
+      groupIndex,
+      totalGroups,
+    });
+    const res = await callPhase({ phase: 'firestore', groupIndex });
+    firestoreDeleted += Number(res.firestoreDeleted || 0);
+    if (typeof res.nextGroupIndex === 'number') groupIndex = res.nextGroupIndex;
+    if (typeof res.totalGroups === 'number') totalGroups = res.totalGroups;
+    if (!res.hasMore) break;
+  }
+
+  // Phase 2: Cloudflare KV / server directory
+  for (let pass = 0; pass < 60; pass += 1) {
+    params.onProgress?.({
+      phase: 'kv',
+      firestoreDeleted,
+      kvDeleted,
+      authDeleted,
+      groupIndex: totalGroups,
+      totalGroups,
+    });
+    const res = await callPhase({ phase: 'kv' });
+    kvDeleted += Number(res.kvDeleted || 0);
+    if (!res.hasMore) break;
+  }
+
+  // Phase 3: Firebase Auth (+ caller's held-back docs & Auth user if not keeping current admin)
+  for (let pass = 0; pass < 20; pass += 1) {
+    params.onProgress?.({
+      phase: 'finalize',
+      firestoreDeleted,
+      kvDeleted,
+      authDeleted,
+      groupIndex: totalGroups,
+      totalGroups,
+    });
+    const res = await callPhase({ phase: 'finalize' });
+    authDeleted += Number(res.authDeleted || 0);
+    firestoreDeleted += Number(res.firestoreDeleted || 0);
+    if (!res.hasMore) break;
+  }
+
+  return {
+    firestoreDeleted,
+    kvDeleted,
+    authDeleted,
+    keptCurrentAdmin: params.keepCurrentAdmin,
+  };
+}
+

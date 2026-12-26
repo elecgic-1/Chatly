@@ -1,6 +1,6 @@
 {
   "firestore": {
-    "database": "ai-studio-07ca2f81-9424-4077-bccc-6451a4467a1f",
+    "database": "ai-studio-chatly-55b6b817-1922-4245-bbbb-d0c303b0a963",
     "rules": "firestore.rules",
     "indexes": "firebase/firestore.indexes.json"
   },
