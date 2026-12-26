@@ -15,19 +15,14 @@ import {
 } from '../services/users/userService';
 import {
   cacheOwnerUid,
-  createSubAccountProfile,
   ensurePrimaryAccountProfile,
   listAccountProfiles,
 } from '../services/users/accountProfilesService';
 import {
-  getActiveProfileId,
   setActiveProfileId,
 } from '../services/users/activeProfile';
 import {
   baseEmailOf,
-  fetchAccountsByEmail,
-  hasGooglePickerPending,
-  setGooglePickerPending,
 } from '../services/auth/authService';
 import {
   subscribeFriendRequests,
@@ -57,7 +52,6 @@ import type {
   BannedUserRecord,
   BlockedUserRecord,
   CallSession,
-  EmailLinkedAccount,
   FriendRecord,
   FriendRequestRecord,
   PendingRegistrationData,
@@ -74,18 +68,8 @@ interface AuthContextValue {
   ownerUid: string | null;
   activeProfileId: string | null;
   accountProfiles: AccountProfile[];
-  linkedEmailAccounts: EmailLinkedAccount[];
-  profilePickerOpen: boolean;
-  setProfilePickerOpen: (open: boolean) => void;
-  openAccountPicker: (accounts: EmailLinkedAccount[], profiles?: AccountProfile[]) => void;
   selectAccountProfile: (profileId: string) => Promise<void>;
   refreshAccountProfiles: () => Promise<AccountProfile[]>;
-  createSubProfile: (params: {
-    displayName: string;
-    username: string;
-    avatar?: string;
-    switchImmediately?: boolean;
-  }) => Promise<AccountProfile>;
   profile: UserPublicProfile | null;
   privateInfo: UserPrivateInfo | null;
   isAdmin: boolean;
@@ -116,15 +100,8 @@ const AuthContext = createContext<AuthContextValue>({
   ownerUid: null,
   activeProfileId: null,
   accountProfiles: [],
-  linkedEmailAccounts: [],
-  profilePickerOpen: false,
-  setProfilePickerOpen: () => {},
-  openAccountPicker: () => {},
   selectAccountProfile: async () => {},
   refreshAccountProfiles: async () => [],
-  createSubProfile: async () => {
-    throw new Error('Auth not ready');
-  },
   profile: null,
   privateInfo: null,
   isAdmin: false,
@@ -170,8 +147,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [activeProfileId, setActiveProfileIdState] = useState<string | null>(null);
   const [accountProfiles, setAccountProfiles] = useState<AccountProfile[]>([]);
-  const [linkedEmailAccounts, setLinkedEmailAccounts] = useState<EmailLinkedAccount[]>([]);
-  const [profilePickerOpen, setProfilePickerOpen] = useState(false);
   const [profile, setProfile] = useState<UserPublicProfile | null>(null);
   const [privateInfo, setPrivateInfo] = useState<UserPrivateInfo | null>(null);
   const [primaryProfileForSync, setPrimaryProfileForSync] = useState<UserPublicProfile | null>(null);
@@ -223,46 +198,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return list;
   }, []);
 
-  const openAccountPicker = useCallback(
-    (accounts: EmailLinkedAccount[], profiles?: AccountProfile[]) => {
-      const uid = auth.currentUser?.uid || '';
-      const mergedMap = new Map<string, EmailLinkedAccount>();
-      for (const acct of accounts) {
-        const isPrimary = uid ? acct.uid === uid : Boolean(acct.isPrimary);
-        mergedMap.set(acct.uid, {
-          ...acct,
-          isPrimary,
-          requiresPassword: isPrimary ? false : Boolean(acct.requiresPassword),
-          canSwitchWithoutPassword: isPrimary ? false : Boolean(acct.canSwitchWithoutPassword),
-        });
-      }
-      for (const p of profiles || []) {
-        if (!mergedMap.has(p.profileId)) {
-          mergedMap.set(p.profileId, {
-            uid: p.profileId,
-            username: p.username,
-            displayName: p.displayName,
-            avatar: p.avatar,
-            isPrimary: p.profileId === uid,
-            requiresPassword: false,
-            canSwitchWithoutPassword: p.profileId !== uid,
-            isLegacySubProfile: p.profileId !== uid,
-          });
-        }
-      }
-      const merged = Array.from(mergedMap.values()).sort(
-        (a, b) => Number(b.isPrimary) - Number(a.isPrimary)
-      );
-      if (merged.length >= 2) {
-        if (profiles) setAccountProfiles(profiles);
-        setLinkedEmailAccounts(merged);
-        setGooglePickerPending(true);
-        setProfilePickerOpen(true);
-      }
-    },
-    []
-  );
-
   const selectAccountProfile = useCallback(async (profileId: string) => {
     const user = auth.currentUser;
     if (!user) return;
@@ -293,61 +228,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         ? (deletionSnap.data() as AccountDeletionRecord)
         : null
     );
-    setGooglePickerPending(false);
     setBlockedUsers([]);
     setFriends([]);
     setFriendRequests([]);
     setIncomingCall(null);
-    setProfilePickerOpen(false);
     setProfileLoaded(true);
 
     if (priv?.settings?.theme) {
       setThemeRef.current(priv.settings.theme);
     }
   }, []);
-
-  const createSubProfile = useCallback(
-    async (params: {
-      displayName: string;
-      username: string;
-      avatar?: string;
-      switchImmediately?: boolean;
-    }): Promise<AccountProfile> => {
-      const user = auth.currentUser;
-      if (!user || !user.email) {
-        throw new Error('Please sign in again to create a linked account.');
-      }
-
-      const providerId: 'password' | 'google.com' = user.providerData?.some(
-        (p) => p.providerId === 'google.com'
-      )
-        ? 'google.com'
-        : 'password';
-
-      // Ensure primary profile is registered before creating a sub-account
-      const primary = primaryProfileForSync || (await getUserPublicProfile(user.uid));
-      if (primary) {
-        await ensurePrimaryAccountProfile(user.uid, primary);
-      }
-
-      const created = await createSubAccountProfile({
-        ownerUid: user.uid,
-        ownerEmail: user.email,
-        emailVerified: Boolean(user.emailVerified),
-        provider: providerId,
-        displayName: params.displayName,
-        username: params.username,
-        avatar: params.avatar,
-      });
-
-      await refreshAccountProfiles();
-      if (params.switchImmediately !== false) {
-        await selectAccountProfile(created.profileId);
-      }
-      return created;
-    },
-    [primaryProfileForSync, refreshAccountProfiles, selectAccountProfile]
-  );
 
   const triggerAccountPurgeOnce = async (
     uid: string,
@@ -412,8 +302,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         syncedDirectoryKeyRef.current = '';
         setActiveProfileIdState(null);
         setAccountProfiles([]);
-        setLinkedEmailAccounts([]);
-        setProfilePickerOpen(false);
         setPrimaryProfileForSync(null);
         setProfile(null);
         setPrivateInfo(null);
@@ -431,11 +319,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       try {
-        const [primaryPub, adminFlag, existingList, emailAccounts] = await Promise.all([
+        const [primaryPub, adminFlag, existingList] = await Promise.all([
           withTimeout(getUserPublicProfile(user.uid), 6000, null),
           withTimeout(verifyIsAdminUid(user.uid), 6000, false),
           withTimeout(listAccountProfiles(user.uid), 6000, []),
-          withTimeout(fetchAccountsByEmail(), 10000, []),
         ]);
         if (authRunIdRef.current !== runId) return;
 
@@ -455,56 +342,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         setAccountProfiles(profilesList);
 
-        // Merge independent accounts sharing the same email + any legacy sub-profiles (deduped by UID)
-        const mergedMap = new Map<string, EmailLinkedAccount>();
-        for (const acct of emailAccounts) {
-          const isPrimary = acct.uid === user.uid;
-          mergedMap.set(acct.uid, {
-            ...acct,
-            isPrimary,
-            requiresPassword: isPrimary ? false : Boolean(acct.requiresPassword),
-            canSwitchWithoutPassword: isPrimary ? false : Boolean(acct.canSwitchWithoutPassword),
-          });
-        }
-        for (const p of profilesList) {
-          if (!mergedMap.has(p.profileId)) {
-            mergedMap.set(p.profileId, {
-              uid: p.profileId,
-              username: p.username,
-              displayName: p.displayName,
-              avatar: p.avatar,
-              isPrimary: p.profileId === user.uid,
-              requiresPassword: false,
-              canSwitchWithoutPassword: p.profileId !== user.uid,
-              isLegacySubProfile: p.profileId !== user.uid,
-            });
-          }
-        }
-        const mergedAccounts = Array.from(mergedMap.values()).sort(
-          (a, b) => Number(b.isPrimary) - Number(a.isPrimary)
-        );
-        if (mergedAccounts.length >= 2) {
-          setLinkedEmailAccounts(mergedAccounts);
-        } else {
-          setLinkedEmailAccounts((prev) =>
-            hasGooglePickerPending() && prev.length >= 2 ? prev : mergedAccounts
-          );
-        }
-
-        const storedActive = getActiveProfileId(user.uid);
-        const validStored =
-          storedActive &&
-          (storedActive === user.uid || profilesList.some((p) => p.profileId === storedActive));
-        const targetUid = validStored ? storedActive : user.uid;
-
-        const shouldOpenPicker =
-          hasGooglePickerPending() && mergedAccounts.length >= 2;
-        setProfilePickerOpen((prev) =>
-          shouldOpenPicker ? true : hasGooglePickerPending() && prev ? true : false
-        );
-        if (!shouldOpenPicker && !hasGooglePickerPending()) {
-          setGooglePickerPending(false);
-        }
+        const targetUid = user.uid;
+        setActiveProfileId(user.uid, user.uid);
 
         const [pub, priv, banned, deletionSnap] =
           targetUid === user.uid
@@ -528,9 +367,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           cacheOwnerUid(effectiveUid, effectivePub.ownerUid || user.uid);
         }
         setActiveProfileIdState(effectiveUid);
-        if (effectiveUid !== storedActive) {
-          setActiveProfileId(user.uid, effectiveUid);
-        }
+        setActiveProfileId(user.uid, effectiveUid);
 
         const delData =
           deletionSnap && deletionSnap.exists()
@@ -904,13 +741,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         ownerUid,
         activeProfileId,
         accountProfiles,
-        linkedEmailAccounts,
-        profilePickerOpen,
-        setProfilePickerOpen,
-        openAccountPicker,
         selectAccountProfile,
         refreshAccountProfiles,
-        createSubProfile,
         profile,
         privateInfo,
         isAdmin: effectiveIsAdmin,

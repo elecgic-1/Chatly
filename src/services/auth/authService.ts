@@ -29,10 +29,7 @@ import {
 } from '../users/userService';
 import {
   ensurePrimaryAccountProfile,
-  listAccountProfiles,
 } from '../users/accountProfilesService';
-import { getActiveProfileId } from '../users/activeProfile';
-import type { AccountProfile, EmailLinkedAccount } from '../../types/chatly';
 
 export function baseEmailOf(email: string): string {
   const clean = email.trim().toLowerCase();
@@ -43,103 +40,6 @@ export function baseEmailOf(email: string): string {
   const plusIdx = local.indexOf('+');
   const baseLocal = plusIdx > 0 ? local.slice(0, plusIdx) : local;
   return `${baseLocal}@${domain}`;
-}
-
-export function buildPlusAliasEmail(realEmail: string, username: string, suffix = ''): string {
-  const base = baseEmailOf(realEmail);
-  const atIdx = base.lastIndexOf('@');
-  if (atIdx <= 0) return base;
-  const local = base.slice(0, atIdx);
-  const domain = base.slice(atIdx + 1);
-  const safeUser = username
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, '')
-    .slice(0, 20);
-  const tag = `${safeUser || 'acct'}${suffix}`;
-  return `${local}+${tag}@${domain}`;
-}
-
-export async function fetchAccountsByEmail(): Promise<EmailLinkedAccount[]> {
-  const user = auth.currentUser;
-  if (!user) return [];
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 10000);
-  try {
-    const idToken = await user.getIdToken();
-    const resp = await fetch('/api/auth/accounts-by-email', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
-      },
-      signal: controller.signal,
-    });
-    if (!resp.ok) {
-      console.warn('accounts-by-email failed with HTTP', resp.status);
-      return [];
-    }
-    const data = (await resp.json()) as { accounts?: EmailLinkedAccount[] };
-    return Array.isArray(data.accounts) ? data.accounts : [];
-  } catch (err) {
-    console.warn('accounts-by-email request error:', (err as Error)?.message || 'unknown');
-    return [];
-  } finally {
-    window.clearTimeout(timer);
-  }
-}
-
-export const GOOGLE_PICKER_PENDING_KEY = 'chatly_pending_google_picker';
-
-export function hasGooglePickerPending(): boolean {
-  try {
-    return sessionStorage.getItem(GOOGLE_PICKER_PENDING_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-export function setGooglePickerPending(pending: boolean): void {
-  try {
-    if (pending) {
-      sessionStorage.setItem(GOOGLE_PICKER_PENDING_KEY, '1');
-    } else {
-      sessionStorage.removeItem(GOOGLE_PICKER_PENDING_KEY);
-    }
-  } catch {
-    // ignore storage errors
-  }
-}
-
-export async function switchToLinkedAccountWithoutPassword(targetUid: string): Promise<void> {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Authentication required.');
-  }
-  const idToken = await user.getIdToken();
-  const resp = await fetch('/api/auth/switch-account', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({ targetUid }),
-  });
-  let data: { customToken?: string; message?: string; errorCode?: string } = {};
-  try {
-    data = await resp.json();
-  } catch {
-    data = {};
-  }
-  if (!resp.ok || !data.customToken) {
-    const err = new Error(
-      data.message || 'Passwordless switching is not enabled for this account.'
-    ) as Error & { errorCode?: string };
-    err.errorCode = data.errorCode;
-    throw err;
-  }
-  setGooglePickerPending(false);
-  await signInWithCustomToken(auth, data.customToken);
 }
 
 export async function requestRegistrationOtp(params: {
@@ -195,26 +95,35 @@ export async function verifyEmailOtpAndCompleteSignup(params: {
   const cleanUsername = params.username.trim();
   const cleanDisplayName = params.displayName.trim();
 
-  // Check if the real email is already registered to another independent account
-  let useAlias = false;
+  // Enforce strictly 1 account per email
   try {
     const availResp = await fetch('/api/auth/check-availability', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: realEmail.toLowerCase() }),
+      body: JSON.stringify({ email: realEmail.toLowerCase(), username: cleanUsername }),
     });
     if (availResp.ok) {
-      const availData = (await availResp.json()) as { emailTaken?: boolean };
-      useAlias = Boolean(availData.emailTaken);
+      const availData = (await availResp.json()) as { emailTaken?: boolean; usernameTaken?: boolean };
+      if (availData.emailTaken) {
+        throw new Error('An account with this email already exists. Please sign in instead.');
+      }
+      if (availData.usernameTaken) {
+        throw new Error('This username is already taken.');
+      }
     }
-  } catch {
-    useAlias = false;
+  } catch (err: unknown) {
+    const msg = (err as Error)?.message || '';
+    if (
+      msg.includes('already exists') ||
+      msg.includes('already taken')
+    ) {
+      throw err;
+    }
   }
 
-  let authEmail = useAlias ? buildPlusAliasEmail(realEmail, cleanUsername) : realEmail;
   let credential;
   try {
-    credential = await createUserWithEmailAndPassword(auth, authEmail, params.password);
+    credential = await createUserWithEmailAndPassword(auth, realEmail, params.password);
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code;
     if (code === 'auth/operation-not-allowed') {
@@ -223,27 +132,9 @@ export async function verifyEmailOtpAndCompleteSignup(params: {
       );
     }
     if (code === 'auth/email-already-in-use') {
-      // Retry with a plus-addressed alias so multiple independent accounts can share one real email
-      const suffix = authEmail === realEmail ? '' : String(Math.floor(100 + Math.random() * 900));
-      authEmail = buildPlusAliasEmail(realEmail, cleanUsername, suffix);
-      try {
-        credential = await createUserWithEmailAndPassword(auth, authEmail, params.password);
-      } catch (retryErr: unknown) {
-        const retryCode = (retryErr as { code?: string })?.code;
-        if (retryCode === 'auth/email-already-in-use') {
-          authEmail = buildPlusAliasEmail(
-            realEmail,
-            cleanUsername,
-            Math.random().toString(36).slice(2, 6)
-          );
-          credential = await createUserWithEmailAndPassword(auth, authEmail, params.password);
-        } else {
-          throw retryErr;
-        }
-      }
-    } else {
-      throw err;
+      throw new Error('An account with this email already exists. Please sign in instead.');
     }
+    throw err;
   }
 
   await updateProfile(credential.user, {
@@ -261,16 +152,11 @@ export async function verifyEmailOtpAndCompleteSignup(params: {
   });
 }
 
-export type LoginOutcome =
-  | { status: 'signed_in' }
-  | { status: 'multiple'; accounts: EmailLinkedAccount[] };
-
 export async function loginWithUsernameAndPassword(params: {
   username: string;
   password: string;
   rememberMe: boolean;
-  targetUid?: string;
-}): Promise<LoginOutcome> {
+}): Promise<void> {
   await setPersistence(auth, params.rememberMe ? browserLocalPersistence : browserSessionPersistence);
 
   const rawIdentifier = params.username.trim();
@@ -278,82 +164,25 @@ export async function loginWithUsernameAndPassword(params: {
     throw new Error('Invalid username or password.');
   }
 
-  // If the user enters an email address directly, check all accounts sharing that email + matching password
+  // If the user enters an email address directly, sign in with Firebase Auth directly
   if (rawIdentifier.includes('@') && !rawIdentifier.startsWith('@')) {
-    let backendFallback = false;
     try {
-      const resp = await fetch('/api/auth/login-email', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: rawIdentifier,
-          password: params.password,
-          ...(params.targetUid ? { targetUid: params.targetUid } : {}),
-        }),
-      });
-      if (resp.status === 404 || resp.status === 500 || resp.status === 502 || resp.status === 503) {
-        backendFallback = true;
-      } else {
-        const data = (await resp.json().catch(() => ({}))) as {
-          ok?: boolean;
-          mode?: 'single' | 'multiple';
-          email?: string;
-          maskedEmail?: string;
-          errorCode?: string;
-          message?: string;
-          accounts?: EmailLinkedAccount[];
-        };
-        if (!resp.ok) {
-          const err = new Error(data.message || 'Invalid email or password.') as Error & {
-            errorCode?: string;
-            email?: string;
-            maskedEmail?: string;
-          };
-          err.errorCode = data.errorCode;
-          err.email = data.email;
-          err.maskedEmail = data.maskedEmail;
-          throw err;
-        }
-        if (data.mode === 'multiple' && Array.isArray(data.accounts) && data.accounts.length >= 2) {
-          return { status: 'multiple', accounts: data.accounts };
-        }
-        if (data.email) {
-          await signInWithEmailAndPassword(auth, data.email, params.password);
-          return { status: 'signed_in' };
-        }
-        backendFallback = true;
-      }
+      await signInWithEmailAndPassword(auth, rawIdentifier, params.password);
+      return;
     } catch (err: unknown) {
-      if ((err as Error & { errorCode?: string })?.errorCode) throw err;
-      const msg = (err as Error)?.message || '';
+      const code = (err as { code?: string })?.code;
       if (
-        msg === 'Invalid email or password.' ||
-        msg.includes('Too many login attempts')
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found' ||
+        code === 'auth/invalid-email'
       ) {
-        throw err;
+        throw new Error('Invalid email or password.');
       }
-      backendFallback = true;
-    }
-
-    if (backendFallback) {
-      try {
-        await signInWithEmailAndPassword(auth, rawIdentifier, params.password);
-        return { status: 'signed_in' };
-      } catch (err: unknown) {
-        const code = (err as { code?: string })?.code;
-        if (
-          code === 'auth/invalid-credential' ||
-          code === 'auth/wrong-password' ||
-          code === 'auth/user-not-found' ||
-          code === 'auth/invalid-email'
-        ) {
-          throw new Error('Invalid email or password.');
-        }
-        if (code === 'auth/too-many-requests') {
-          throw new Error('Too many login attempts. Please try again later.');
-        }
-        throw err;
+      if (code === 'auth/too-many-requests') {
+        throw new Error('Too many login attempts. Please try again later.');
       }
+      throw err;
     }
   }
 
@@ -381,7 +210,6 @@ export async function loginWithUsernameAndPassword(params: {
   }
 
   await signInWithEmailAndPassword(auth, data.email, params.password);
-  return { status: 'signed_in' };
 }
 
 export function isDesktopExternalAuthAvailable(): boolean {
@@ -397,9 +225,6 @@ export function isDesktopExternalAuthAvailable(): boolean {
 async function signInWithDesktopSystemBrowser(): Promise<{
   uid: string;
   needsProfileCompletion: boolean;
-  needsProfilePicker: boolean;
-  profiles: AccountProfile[];
-  emailAccounts: EmailLinkedAccount[];
 }> {
   const bridge = window.chatlyDesktop;
   if (
@@ -463,69 +288,35 @@ async function signInWithDesktopSystemBrowser(): Promise<{
     tokens.idToken || undefined,
     tokens.accessToken || undefined
   );
-  setGooglePickerPending(true);
   const result = await signInWithCredential(auth, credential);
   const existingProfile = await getUserPublicProfile(result.user.uid);
-  let profiles: AccountProfile[] = [];
   if (existingProfile) {
     await ensurePrimaryAccountProfile(result.user.uid, existingProfile).catch(() => null);
-    profiles = await listAccountProfiles(result.user.uid);
-  }
-  const emailAccounts = await fetchAccountsByEmail();
-  const distinctUids = new Set<string>([
-    ...profiles.map((p) => p.profileId),
-    ...emailAccounts.map((a) => a.uid),
-  ]);
-  const needsProfilePicker = distinctUids.size >= 2;
-  if (!needsProfilePicker) {
-    setGooglePickerPending(false);
   }
   return {
     uid: result.user.uid,
     needsProfileCompletion: !existingProfile,
-    needsProfilePicker,
-    profiles,
-    emailAccounts,
   };
 }
 
 export async function signInWithGoogleAccount(): Promise<{
   uid: string;
   needsProfileCompletion: boolean;
-  needsProfilePicker: boolean;
-  profiles: AccountProfile[];
-  emailAccounts: EmailLinkedAccount[];
 }> {
   try {
     if (isDesktopExternalAuthAvailable()) {
       return await signInWithDesktopSystemBrowser();
     }
-    setGooglePickerPending(true);
     const result = await signInWithPopup(auth, googleProvider);
     const existingProfile = await getUserPublicProfile(result.user.uid);
-    let profiles: AccountProfile[] = [];
     if (existingProfile) {
       await ensurePrimaryAccountProfile(result.user.uid, existingProfile).catch(() => null);
-      profiles = await listAccountProfiles(result.user.uid);
-    }
-    const emailAccounts = await fetchAccountsByEmail();
-    const distinctUids = new Set<string>([
-      ...profiles.map((p) => p.profileId),
-      ...emailAccounts.map((a) => a.uid),
-    ]);
-    const needsProfilePicker = distinctUids.size >= 2;
-    if (!needsProfilePicker) {
-      setGooglePickerPending(false);
     }
     return {
       uid: result.user.uid,
       needsProfileCompletion: !existingProfile,
-      needsProfilePicker,
-      profiles,
-      emailAccounts,
     };
   } catch (err: unknown) {
-    setGooglePickerPending(false);
     const fbErr = err as { code?: string; customData?: { email?: string } };
     if (fbErr.code === 'auth/account-exists-with-different-credential' && fbErr.customData?.email) {
       const methods = await fetchSignInMethodsForEmail(auth, fbErr.customData.email);
@@ -939,17 +730,10 @@ export async function changePasswordWithOtp(params: {
 export async function logoutCurrentUser(): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (uid) {
-    const activeId = getActiveProfileId(uid);
-    const tasks: Array<Promise<unknown>> = [
+    await Promise.allSettled([
       setPresenceStatus(uid, false),
       removeCurrentDeviceSession(uid),
-    ];
-    if (activeId && activeId !== uid) {
-      tasks.push(setPresenceStatus(activeId, false));
-      tasks.push(removeCurrentDeviceSession(activeId));
-    }
-    await Promise.allSettled(tasks);
+    ]);
   }
-  setGooglePickerPending(false);
   await signOut(auth);
 }

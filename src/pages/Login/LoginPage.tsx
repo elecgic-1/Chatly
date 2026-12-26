@@ -1,9 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, AlertCircle, Lock } from 'lucide-react';
 import { AuthSplitShell } from '../../components/auth/AuthSplitShell';
 import { GoogleButton } from '../../components/auth/GoogleButton';
-import { AccountPickerModal } from '../../components/auth/AccountPickerModal';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useLanguage } from '../../contexts/LanguageContext';
@@ -12,14 +11,12 @@ import {
   loginWithUsernameAndPassword,
   signInWithGoogleAccount,
 } from '../../services/auth/authService';
-import type { EmailLinkedAccount } from '../../types/chatly';
 
 export default function LoginPage() {
   const navigate = useNavigate();
-  const { appConfig, openAccountPicker } = useAuth();
+  const { appConfig } = useAuth();
   const { showToast } = useToast();
-  const { t, language } = useLanguage();
-  const isVi = language === 'vi';
+  const { t } = useLanguage();
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -28,18 +25,6 @@ export default function LoginPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
-  const [pendingEmailLogin, setPendingEmailLogin] = useState<{
-    email: string;
-    password: string;
-    rememberMe: boolean;
-    accounts: EmailLinkedAccount[];
-  } | null>(null);
-
-  useEffect(() => {
-    return () => {
-      setPendingEmailLogin(null);
-    };
-  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -51,21 +36,11 @@ export default function LoginPage() {
 
     setLoading(true);
     try {
-      const outcome = await loginWithUsernameAndPassword({
+      await loginWithUsernameAndPassword({
         username: username.trim(),
         password,
         rememberMe,
       });
-      if (outcome.status === 'multiple') {
-        setPendingEmailLogin({
-          email: username.trim(),
-          password,
-          rememberMe,
-          accounts: outcome.accounts,
-        });
-        return;
-      }
-      setPendingEmailLogin(null);
       showToast(t('auth.welcomeToast'), 'success');
       navigate('/chat', { replace: true });
     } catch (err: unknown) {
@@ -75,29 +50,12 @@ export default function LoginPage() {
     }
   };
 
-  const handlePickEmailAccount = async (targetUid: string) => {
-    if (!pendingEmailLogin) return;
-    const { email, password: heldPassword, rememberMe: heldRemember } = pendingEmailLogin;
-    await loginWithUsernameAndPassword({
-      username: email,
-      password: heldPassword,
-      rememberMe: heldRemember,
-      targetUid,
-    });
-    setPendingEmailLogin(null);
-    showToast(t('auth.welcomeToast'), 'success');
-    navigate('/chat', { replace: true });
-  };
-
   const handleGoogle = async () => {
     setError('');
     setGoogleLoading(true);
     try {
-      const { needsProfileCompletion, needsProfilePicker, emailAccounts, profiles } =
-        await signInWithGoogleAccount();
-      if (needsProfilePicker) {
-        openAccountPicker(emailAccounts, profiles);
-      } else if (needsProfileCompletion) {
+      const { needsProfileCompletion } = await signInWithGoogleAccount();
+      if (needsProfileCompletion) {
         navigate('/complete-profile');
       } else {
         showToast(t('auth.welcomeToast'), 'success');
@@ -116,23 +74,6 @@ export default function LoginPage() {
       headline={t('auth.loginHeadline')}
       caption={t('auth.loginCaption')}
     >
-      <AccountPickerModal
-        open={Boolean(pendingEmailLogin)}
-        email={pendingEmailLogin?.email}
-        linkedAccounts={pendingEmailLogin?.accounts || []}
-        allowClose
-        title={isVi ? 'Chọn tài khoản' : 'Choose an account'}
-        subtitle={
-          pendingEmailLogin
-            ? isVi
-              ? `Tìm thấy ${pendingEmailLogin.accounts.length} tài khoản khớp email và mật khẩu này`
-              : `${pendingEmailLogin.accounts.length} accounts match this email and password`
-            : undefined
-        }
-        onSelect={handlePickEmailAccount}
-        onClose={() => setPendingEmailLogin(null)}
-        onSignOut={() => setPendingEmailLogin(null)}
-      />
       <div className="space-y-6">
         <div>
           <h1 className="font-display text-3xl font-bold tracking-tight text-[#141413] dark:text-[#F5F4F0] mb-1.5">

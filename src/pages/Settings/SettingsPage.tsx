@@ -882,20 +882,6 @@ export default function SettingsPage() {
                   })
                 )}
               </div>
-
-          <div className="pt-4 border-t border-[#E4E4E0] dark:border-[#282825] flex justify-end">
-            <button
-              type="button"
-              onClick={async () => {
-                await logoutCurrentUser();
-                navigate('/login', { replace: true });
-              }}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <LogOut className="w-4 h-4" />
-              {t('settings.logout')}
-            </button>
-          </div>
             </section>
           );
         })()}
@@ -1446,6 +1432,33 @@ export default function SettingsPage() {
             )}
           </section>
         )}
+
+        {/* Sign Out */}
+        <section className="rounded-2xl border border-[#E4E4E0] dark:border-[#282825] bg-white dark:bg-[#181816] p-6">
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <h2 className="font-display text-base font-semibold text-[#141413] dark:text-[#F5F4F0]">
+                {t('settings.logout')}
+              </h2>
+              <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92] mt-0.5">
+                {isVi
+                  ? 'Đăng xuất khỏi tài khoản Chatly trên thiết bị này.'
+                  : 'Sign out of your Chatly account on this device.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                await logoutCurrentUser();
+                navigate('/login', { replace: true });
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <LogOut className="w-4 h-4" />
+              {t('settings.logout')}
+            </button>
+          </div>
+        </section>
       </main>
 
       {/* Email Verification Modal for Self Account Deletion */}

@@ -4,16 +4,10 @@ import { Lock } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
 import { ChatlyLogo } from '../components/common/ChatlyLogo';
-import {
-  loginWithUsernameAndPassword,
-  logoutCurrentUser,
-  setGooglePickerPending,
-  switchToLinkedAccountWithoutPassword,
-} from '../services/auth/authService';
+import { logoutCurrentUser } from '../services/auth/authService';
 import { formatBanDurationRemaining, isBanActive } from '../services/admin/adminService';
 import { isDeletionExpired } from '../services/users/accountDeletionService';
 import { DeletionNoticeModal } from '../components/common/DeletionNoticeModal';
-import { AccountPickerModal } from '../components/auth/AccountPickerModal';
 import type { BannedUserRecord } from '../types/chatly';
 
 const LandingPage = lazy(() => import('../pages/LandingPage/LandingPage'));
@@ -158,9 +152,6 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     authReady,
     profileLoaded,
     firebaseUser,
-    linkedEmailAccounts,
-    accountProfiles,
-    profilePickerOpen,
     needsProfileCompletion,
     banRecord,
     deletionRecord,
@@ -181,9 +172,6 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
         // ignore storage failures
       }
     }
-    return <Navigate to="/login" replace />;
-  }
-  if (profilePickerOpen && (linkedEmailAccounts.length >= 2 || accountProfiles.length >= 2)) {
     return <Navigate to="/login" replace />;
   }
   if (deletionRecord && (deletionRecord.purged || isDeletionExpired(deletionRecord))) {
@@ -225,15 +213,11 @@ function GuestOnlyRoute({
     profileLoaded,
     firebaseUser,
     needsProfileCompletion,
-    profilePickerOpen,
     appConfig,
     isAdmin,
   } = useAuth();
   if (!authReady || (firebaseUser && !profileLoaded)) return <FullScreenLoader />;
   if (firebaseUser) {
-    if (profilePickerOpen) {
-      return <>{children}</>;
-    }
     if (!needsProfileCompletion) {
       let pendingJoin = '';
       try {
@@ -264,15 +248,6 @@ function GuestOnlyRoute({
 
 export function AppRoutes() {
   const navigate = useNavigate();
-  const {
-    firebaseUser,
-    activeProfileId,
-    accountProfiles,
-    linkedEmailAccounts,
-    profilePickerOpen,
-    setProfilePickerOpen,
-    selectAccountProfile,
-  } = useAuth();
 
   useEffect(() => {
     const onNavigate = (event: Event) => {
@@ -295,42 +270,6 @@ export function AppRoutes() {
 
   return (
     <Suspense fallback={<FullScreenLoader />}>
-      <AccountPickerModal
-        open={Boolean(
-          firebaseUser &&
-            profilePickerOpen &&
-            (linkedEmailAccounts.length >= 2 || accountProfiles.length >= 2)
-        )}
-        email={firebaseUser?.email || undefined}
-        profiles={accountProfiles}
-        linkedAccounts={linkedEmailAccounts}
-        activeProfileId={activeProfileId}
-        onSelect={async (profileId) => {
-          setGooglePickerPending(false);
-          await selectAccountProfile(profileId);
-          navigate('/chat', { replace: true });
-        }}
-        onSwitchWithoutPassword={async (targetUid) => {
-          await switchToLinkedAccountWithoutPassword(targetUid);
-          setProfilePickerOpen(false);
-          navigate('/chat', { replace: true });
-        }}
-        onSelectWithPassword={async (username, password) => {
-          setGooglePickerPending(false);
-          await loginWithUsernameAndPassword({
-            username,
-            password,
-            rememberMe: true,
-          });
-          setProfilePickerOpen(false);
-          navigate('/chat', { replace: true });
-        }}
-        onSignOut={async () => {
-          setGooglePickerPending(false);
-          await logoutCurrentUser();
-          navigate('/login', { replace: true });
-        }}
-      />
       <Routes>
         <Route
           path="/"

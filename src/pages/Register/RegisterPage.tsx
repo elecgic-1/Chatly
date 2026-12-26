@@ -24,7 +24,8 @@ export default function RegisterPage() {
   const [searchParams] = useSearchParams();
   const { setPendingRegistration } = useAuth();
   const { showToast } = useToast();
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const isVi = language === 'vi';
 
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState(() => searchParams.get('email') || '');
@@ -122,6 +123,37 @@ export default function RegisterPage() {
         return;
       }
 
+      const availResp = await fetch('/api/auth/check-availability', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: email.trim().toLowerCase(),
+          username: username.trim().toLowerCase(),
+        }),
+      }).catch(() => null);
+      if (availResp && availResp.ok) {
+        const availData = (await availResp.json().catch(() => ({}))) as {
+          emailTaken?: boolean;
+          usernameTaken?: boolean;
+        };
+        if (availData.emailTaken) {
+          setFormError(
+            isVi
+              ? 'Email này đã được đăng ký tài khoản khác. Vui lòng đăng nhập.'
+              : 'An account with this email already exists. Please sign in instead.'
+          );
+          setSubmitting(false);
+          return;
+        }
+        if (availData.usernameTaken) {
+          setUsernameStatus('taken');
+          setUsernameMsg(t('auth.usernameTaken'));
+          setFormError(t('auth.chooseDiffUser'));
+          setSubmitting(false);
+          return;
+        }
+      }
+
       const res = await requestRegistrationOtp({
         email: email.trim(),
         username: username.trim(),
@@ -159,10 +191,10 @@ export default function RegisterPage() {
     setFormError('');
     setGoogleLoading(true);
     try {
-      const { needsProfileCompletion, needsProfilePicker } = await signInWithGoogleAccount();
+      const { needsProfileCompletion } = await signInWithGoogleAccount();
       if (needsProfileCompletion) {
         navigate('/complete-profile');
-      } else if (!needsProfilePicker) {
+      } else {
         showToast(t('auth.welcomeToast'), 'success');
         navigate('/chat');
       }

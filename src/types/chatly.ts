@@ -414,15 +414,3 @@ export interface AccountProfile {
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
-
-export interface EmailLinkedAccount {
-  uid: string;
-  username: string;
-  displayName: string;
-  avatar?: string;
-  isPrimary: boolean;
-  requiresPassword: boolean;
-  canSwitchWithoutPassword?: boolean;
-  isLegacySubProfile?: boolean;
-}
-
