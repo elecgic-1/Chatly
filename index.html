@@ -6,8 +6,11 @@
     <title>EChatly – Real-Time Messaging, Groups &amp; HD Calls</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" href="/favicon.png" />
-    <link rel="apple-touch-icon" href="/favicon.png" />
+    <link rel="apple-touch-icon" href="/og-icon.png" />
     <link rel="canonical" href="https://echatly.devs.li/" />
+    <meta name="robots" content="index, follow" />
+    <meta name="google-site-verification" content="dITzgZNzJbC6OmmN5MMSSnawNlE9KXrWd6po_JXRLP4" />
+    <meta name="theme-color" content="#2563EB" />
     <meta
       name="description"
       content="Chat in real time with EChatly. Enjoy private messaging, organized group spaces, voice notes, live polls, and HD voice &amp; video calls on web and desktop."
@@ -15,36 +18,53 @@
     <meta name="application-name" content="EChatly" />
     <meta name="apple-mobile-web-app-title" content="EChatly" />
     <meta property="og:site_name" content="EChatly" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:locale:alternate" content="vi_VN" />
     <meta property="og:url" content="https://echatly.devs.li/" />
     <meta property="og:title" content="EChatly – Real-Time Messaging, Groups &amp; HD Calls" />
     <meta
       property="og:description"
       content="Chat in real time with EChatly. Enjoy private messaging, organized group spaces, voice notes, live polls, and HD voice &amp; video calls on web and desktop."
     />
-    <meta property="og:image" content="https://echatly.devs.li/favicon.png" />
+    <meta property="og:image" content="https://echatly.devs.li/og-icon.png" />
+    <meta property="og:image:width" content="512" />
+    <meta property="og:image:height" content="512" />
+    <meta property="og:image:alt" content="EChatly logo" />
     <meta property="og:type" content="website" />
-    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:card" content="summary" />
     <meta name="twitter:title" content="EChatly – Real-Time Messaging, Groups &amp; HD Calls" />
     <meta
       name="twitter:description"
       content="Chat in real time with EChatly. Enjoy private messaging, organized group spaces, voice notes, live polls, and HD voice &amp; video calls on web and desktop."
     />
-    <meta name="twitter:image" content="https://echatly.devs.li/favicon.png" />
+    <meta name="twitter:image" content="https://echatly.devs.li/og-icon.png" />
+    <meta name="twitter:image:alt" content="EChatly logo" />
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "WebApplication",
-        "name": "EChatly",
-        "alternateName": "Chatly",
-        "url": "https://echatly.devs.li/",
-        "applicationCategory": "CommunicationApplication",
-        "operatingSystem": "All",
-        "description": "Chat in real time with EChatly. Enjoy private messaging, organized group spaces, voice notes, live polls, and HD voice & video calls on web and desktop.",
-        "offers": {
-          "@type": "Offer",
-          "price": "0",
-          "priceCurrency": "USD"
-        }
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "name": "EChatly",
+            "alternateName": "Chatly",
+            "url": "https://echatly.devs.li/"
+          },
+          {
+            "@type": "WebApplication",
+            "name": "EChatly",
+            "alternateName": "Chatly",
+            "url": "https://echatly.devs.li/",
+            "image": "https://echatly.devs.li/og-icon.png",
+            "applicationCategory": "CommunicationApplication",
+            "operatingSystem": "All",
+            "description": "Chat in real time with EChatly. Enjoy private messaging, organized group spaces, voice notes, live polls, and HD voice & video calls on web and desktop.",
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            }
+          }
+        ]
       }
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -76,6 +96,13 @@
   </head>
   <body class="bg-[#F7F7F5] text-[#141413] dark:bg-[#111110] dark:text-[#F5F4F0] antialiased selection:bg-[#2563EB]/15 selection:text-[#2563EB] dark:selection:text-[#60A5FA]">
     <div id="root"></div>
+    <noscript>
+      <h1>EChatly – Real-Time Messaging, Groups &amp; HD Calls</h1>
+      <p>
+        Chat in real time with EChatly. Private messaging, organized group spaces, voice notes,
+        live polls, and HD voice &amp; video calls on web and Windows desktop.
+      </p>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
