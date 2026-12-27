@@ -1134,29 +1134,46 @@ export function AdminPage() {
       return;
     }
 
-    const usedBuildCodes = new Set<string>();
+    const codeToVersion = new Map<string, string>();
+    const normalizeVer = (v?: string) => (v || '').trim().replace(/^v/i, '');
     for (const b of desktopBuilds) {
-      if (b.formatCode?.trim()) usedBuildCodes.add(b.formatCode.trim().toLowerCase());
+      const codeKey = b.formatCode?.trim().toLowerCase();
+      if (codeKey) {
+        codeToVersion.set(codeKey, normalizeVer(b.version));
+      }
     }
     if (activePublishedNotice.noticeId?.trim()) {
-      usedBuildCodes.add(activePublishedNotice.noticeId.trim().toLowerCase());
+      codeToVersion.set(
+        activePublishedNotice.noticeId.trim().toLowerCase(),
+        normalizeVer(activePublishedNotice.version)
+      );
     }
     for (const log of logs) {
       if (log.action !== 'publish_update_notice') continue;
-      const m = (log.details || '').match(/\(([^)]+)\)\s*$/);
-      if (m?.[1]?.trim()) usedBuildCodes.add(m[1].trim().toLowerCase());
+      const details = log.details || '';
+      const codeEq = details.match(/(?:^|\s)code=([^\s·]+)/i);
+      const paren = details.match(/\(([^)]+)\)\s*$/);
+      const matchedCode = (codeEq?.[1] || paren?.[1] || '').trim().toLowerCase();
+      if (matchedCode && !codeToVersion.has(matchedCode)) {
+        codeToVersion.set(matchedCode, normalizeVer(log.targetLabel));
+      }
     }
 
     const isPublishingNotice =
       Boolean(cleanVer && cleanCode) &&
-      (cleanVer !== activePublishedNotice.version || cleanCode !== activePublishedNotice.noticeId);
+      (cleanVer !== normalizeVer(activePublishedNotice.version) ||
+        cleanCode.toLowerCase() !== activePublishedNotice.noticeId.trim().toLowerCase());
 
+    const existingVersionForCode = codeToVersion.get(cleanCode.toLowerCase());
     if (
       isPublishingNotice &&
-      cleanCode.toLowerCase() !== activePublishedNotice.noticeId.trim().toLowerCase() &&
-      usedBuildCodes.has(cleanCode.toLowerCase())
+      existingVersionForCode &&
+      existingVersionForCode !== cleanVer
     ) {
-      showToast(t('admin.duplicateBuildToast', { build: cleanCode }), 'error');
+      showToast(
+        t('admin.duplicateBuildToast', { build: cleanCode, version: existingVersionForCode }),
+        'error'
+      );
       return;
     }
 
