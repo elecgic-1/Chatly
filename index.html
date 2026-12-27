@@ -56,6 +56,15 @@
     <script>
       (function () {
         try {
+          if (
+            location.hostname.toLowerCase() === 'chatly.devs.li' &&
+            !/Electron/i.test(navigator.userAgent || '')
+          ) {
+            location.replace(
+              'https://echatly.devs.li' + location.pathname + location.search + location.hash
+            );
+            return;
+          }
           var saved = localStorage.getItem('chatly_theme_preference');
           var systemDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
           var isDark = saved === 'dark' || ((saved !== 'light') && systemDark);
