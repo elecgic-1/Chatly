@@ -698,15 +698,15 @@ async function sendOtpEmail(
   const gmailRelaySecret = env.GMAIL_RELAY_SECRET?.trim();
   const resendKey = env.RESEND_API_KEY?.trim();
   const sendgridKey = env.SENDGRID_API_KEY?.trim();
-  const fromAddress = env.EMAIL_FROM?.trim() || 'Chatly <onboarding@resend.dev>';
+  const fromAddress = env.EMAIL_FROM?.trim() || 'EChatly <onboarding@resend.dev>';
 
   const safeDisplayName = displayName.replace(/[<>&"']/g, '').slice(0, 60) || 'there';
   const subject =
     purpose === 'reset'
-      ? `${otpCode} is your Chatly password reset code`
+      ? `${otpCode} is your EChatly password reset code`
       : purpose === 'change_password'
-        ? `${otpCode} is your Chatly password change code`
-        : `${otpCode} is your Chatly verification code`;
+        ? `${otpCode} is your EChatly password change code`
+        : `${otpCode} is your EChatly verification code`;
   const heading =
     purpose === 'reset'
       ? 'Reset your password'
@@ -715,14 +715,14 @@ async function sendOtpEmail(
         : 'Verify your email address';
   const introText =
     purpose === 'reset'
-      ? `Hi ${safeDisplayName}, use the 6-digit verification code below to reset your Chatly password. This code expires in 15 minutes.`
+      ? `Hi ${safeDisplayName}, use the 6-digit verification code below to reset your EChatly password. This code expires in 15 minutes.`
       : purpose === 'change_password'
-        ? `Hi ${safeDisplayName}, use the 6-digit verification code below to set or update your Chatly password. This code expires in 15 minutes.`
-        : `Hi ${safeDisplayName}, use the 6-digit verification code below to finish setting up your Chatly account. This code expires in 15 minutes.`;
+        ? `Hi ${safeDisplayName}, use the 6-digit verification code below to set or update your EChatly password. This code expires in 15 minutes.`
+        : `Hi ${safeDisplayName}, use the 6-digit verification code below to finish setting up your EChatly account. This code expires in 15 minutes.`;
   const plainText = introText.replace('use the 6-digit verification code below', `your code is ${otpCode} — use it`);
   const htmlContent = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 480px; margin: 0 auto; padding: 32px 24px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px;">
-      <div style="font-size: 22px; font-weight: 700; color: #2563EB; letter-spacing: -0.02em; margin-bottom: 16px;">Chatly</div>
+      <div style="font-size: 22px; font-weight: 700; color: #2563EB; letter-spacing: -0.02em; margin-bottom: 16px;">EChatly</div>
       <h1 style="font-size: 20px; font-weight: 600; color: #0f172a; margin: 0 0 8px;">${heading}</h1>
       <p style="font-size: 14px; color: #475569; line-height: 1.6; margin: 0 0 24px;">
         ${introText}
@@ -805,7 +805,7 @@ async function sendOtpEmail(
       },
       body: JSON.stringify({
         personalizations: [{ to: [{ email: toEmail }] }],
-        from: { email: emailOnly, name: 'Chatly' },
+        from: { email: emailOnly, name: 'EChatly' },
         subject,
         content: [{ type: 'text/html', value: htmlContent }],
       }),
@@ -1005,7 +1005,7 @@ async function fetchSafeHtml(initialUrl: URL): Promise<{ html: string; finalUrl:
         redirect: 'manual',
         signal: controller.signal,
         headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; ChatlyLinkPreview/1.0; +https://chatly.devs.li)',
+          'User-Agent': 'Mozilla/5.0 (compatible; EChatlyLinkPreview/1.0; +https://echatly.devs.li)',
           Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
           'Accept-Language': 'vi,en;q=0.9',
         },
@@ -1114,9 +1114,9 @@ function getBundledDesktopFallback() {
   const buildCode = String(desktopBuildInfo.buildCode || '').trim().slice(0, 64);
   const headline =
     version && buildCode
-      ? `Chatly v${version} (Build ${buildCode})`
+      ? `EChatly v${version} (Build ${buildCode})`
       : version
-        ? `Chatly v${version}`
+        ? `EChatly v${version}`
         : 'New Update Available';
   return {
     version,
@@ -2790,9 +2790,9 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
       const headline =
         String(release.name || '').trim().slice(0, 120) ||
         (version && buildCode
-          ? `Chatly v${version} (Build ${buildCode})`
+          ? `EChatly v${version} (Build ${buildCode})`
           : version
-            ? `Chatly v${version}`
+            ? `EChatly v${version}`
             : fallback.headline);
 
       return jsonResponse({
@@ -2846,9 +2846,9 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
             const buildCode = assetBuild || tagBuild || fallback.buildCode;
             const headline =
               version && buildCode
-                ? `Chatly v${version} (Build ${buildCode})`
+                ? `EChatly v${version} (Build ${buildCode})`
                 : version
-                  ? `Chatly v${version}`
+                  ? `EChatly v${version}`
                   : fallback.headline;
 
             return jsonResponse({
@@ -2879,7 +2879,7 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
       buildCode: urlBuildCode || fallback.buildCode,
       headline:
         fallback.version && (urlBuildCode || fallback.buildCode)
-          ? `Chatly v${fallback.version} (Build ${urlBuildCode || fallback.buildCode})`
+          ? `EChatly v${fallback.version} (Build ${urlBuildCode || fallback.buildCode})`
           : fallback.headline,
       notes: fallback.notes,
     });
@@ -3001,6 +3001,15 @@ export default {
     const url = new URL(request.url);
     if (url.pathname.startsWith('/api/')) {
       return handleApi(request, url, env);
+    }
+
+    const host = url.hostname.toLowerCase();
+    if (
+      host === 'chatly.devs.li' &&
+      (request.method === 'GET' || request.method === 'HEAD')
+    ) {
+      const target = new URL(url.pathname + url.search, 'https://echatly.devs.li');
+      return Response.redirect(target.toString(), 301);
     }
 
     const assetResp = await env.ASSETS.fetch(request);

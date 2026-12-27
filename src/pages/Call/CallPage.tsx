@@ -105,7 +105,7 @@ export default function CallPage() {
 
   useEffect(() => {
     const titleName =
-      outgoingTarget?.calleeName || incomingCall?.callerName || 'Chatly';
+      outgoingTarget?.calleeName || incomingCall?.callerName || 'EChatly';
     document.title = `${titleName} — ${t('call.windowTitle')}`;
   }, [outgoingTarget?.calleeName, incomingCall?.callerName, t]);
 

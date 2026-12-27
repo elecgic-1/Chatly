@@ -1,8 +1,8 @@
 {
   "name": "chatly-desktop",
-  "productName": "Chatly",
+  "productName": "EChatly",
   "version": "26.12.3",
-  "description": "Chatly Desktop — Real-time messaging, voice notes, polls, and HD calls",
+  "description": "EChatly Desktop — Real-time messaging, voice notes, polls, and HD calls",
   "author": {
     "name": "Elecgic Company"
   },

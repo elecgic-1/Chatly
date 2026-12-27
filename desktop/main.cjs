@@ -24,8 +24,8 @@ const https = require('https');
 const path = require('path');
 const zlib = require('zlib');
 
-const APP_TITLE = 'Chatly';
-const DEFAULT_APP_URL = 'https://chatly.devs.li';
+const APP_TITLE = 'EChatly';
+const DEFAULT_APP_URL = 'https://echatly.devs.li';
 const PROTOCOL_SCHEME = 'chatly';
 const OAUTH_LOOPBACK_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_AUTH_BODY_BYTES = 32 * 1024;
@@ -40,7 +40,7 @@ const BUILD_INFO_PATH = path.join(__dirname, 'build-info.json');
 
 const TRAY_STRINGS = {
   en: {
-    open: 'Open Chatly',
+    open: 'Open EChatly',
     reload: 'Reload',
     zoomIn: 'Zoom In (Ctrl +)',
     zoomOut: 'Zoom Out (Ctrl -)',
@@ -53,17 +53,17 @@ const TRAY_STRINGS = {
     dnd8h: 'For 8 hours',
     dndForever: 'Until I turn it back on',
     dndBadge: 'DND',
-    thumbarLock: 'Lock Chatly',
+    thumbarLock: 'Lock EChatly',
     thumbarCapture: 'Capture Screen',
-    thumbarOpen: 'Open Chatly',
+    thumbarOpen: 'Open EChatly',
     language: 'Language',
     english: 'English',
     vietnamese: 'Tiếng Việt',
-    quit: 'Quit Chatly',
+    quit: 'Quit EChatly',
     unreadTooltip: (count) => `${APP_TITLE} (${count} unread)`,
   },
   vi: {
-    open: 'Mở Chatly',
+    open: 'Mở EChatly',
     reload: 'Tải lại',
     zoomIn: 'Phóng to (Ctrl +)',
     zoomOut: 'Thu nhỏ (Ctrl -)',
@@ -76,9 +76,9 @@ const TRAY_STRINGS = {
     dnd8h: 'Trong 8 giờ',
     dndForever: 'Đến khi bật lại',
     dndBadge: 'DND',
-    thumbarLock: 'Khóa Chatly',
+    thumbarLock: 'Khóa EChatly',
     thumbarCapture: 'Chụp màn hình',
-    thumbarOpen: 'Mở Chatly',
+    thumbarOpen: 'Mở EChatly',
     language: 'Ngôn ngữ',
     english: 'English',
     vietnamese: 'Tiếng Việt',
@@ -1459,14 +1459,14 @@ function sendAuthResponse(res, statusCode, { ok, title, message }) {
   const accent = ok ? '#2563EB' : '#DC2626';
   const badge = ok ? '✓' : '!';
   const actionHtml = ok
-    ? `<a class="btn" href="${PROTOCOL_SCHEME}://open">Return to Chatly</a>`
+    ? `<a class="btn" href="${PROTOCOL_SCHEME}://open">Return to EChatly</a>`
     : '';
   const html = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>${escapeHtml(title)} — Chatly</title>
+  <title>${escapeHtml(title)} — EChatly</title>
   <style>
     *{box-sizing:border-box}
     body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#ECECE8;color:#141413;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
@@ -1536,7 +1536,7 @@ function timingSafeHexEqual(a, b) {
 async function startExternalGoogleAuth() {
   const appUrl = getConfiguredAppUrl();
   if (!appUrl) {
-    throw new Error('Chatly server URL is not configured yet.');
+    throw new Error('EChatly server URL is not configured yet.');
   }
   const expectedOrigin = new URL(appUrl).origin;
 
@@ -1551,7 +1551,7 @@ async function startExternalGoogleAuth() {
         sendAuthResponse(res, 404, {
           ok: false,
           title: 'Invalid request',
-          message: 'This sign-in callback endpoint only accepts Chatly sign-in responses.',
+          message: 'This sign-in callback endpoint only accepts EChatly sign-in responses.',
         });
         return;
       }
@@ -1599,7 +1599,7 @@ async function startExternalGoogleAuth() {
           sendAuthResponse(res, 403, {
             ok: false,
             title: 'Verification failed',
-            message: 'This sign-in session expired or did not match. Please try again from Chatly.',
+            message: 'This sign-in session expired or did not match. Please try again from EChatly.',
           });
           return;
         }
@@ -1621,8 +1621,8 @@ async function startExternalGoogleAuth() {
 
         sendAuthResponse(res, 200, {
           ok: true,
-          title: 'Signed in to Chatly',
-          message: 'Your Google account is connected. Returning you to the Chatly desktop app.',
+          title: 'Signed in to EChatly',
+          message: 'Your Google account is connected. Returning you to the EChatly desktop app.',
         });
 
         showAndFocusWindow();
@@ -2185,17 +2185,17 @@ async function launchDownloadedUpdateInstaller(options = {}) {
         oldPid: process.pid,
         iconPath: tempIconPath,
         windowIconPath: tempWindowIconPath,
-        title: isVi ? 'Đang cập nhật Chatly' : 'Updating Chatly',
+        title: isVi ? 'Đang cập nhật EChatly' : 'Updating EChatly',
         subtitle,
-        statusClosing: isVi ? 'Đang đóng ứng dụng...' : 'Closing Chatly...',
+        statusClosing: isVi ? 'Đang đóng ứng dụng...' : 'Closing EChatly...',
         statusInstalling: isVi ? 'Đang cài đặt phiên bản mới...' : 'Installing new version...',
-        statusRelaunching: isVi ? 'Đang mở lại Chatly...' : 'Restarting Chatly...',
+        statusRelaunching: isVi ? 'Đang mở lại EChatly...' : 'Restarting EChatly...',
         statusError: isVi
           ? 'Không thể hoàn tất cập nhật.'
           : 'Update could not be completed.',
         footer: isVi
           ? 'Vui lòng đợi trong giây lát, ứng dụng sẽ tự mở lại.'
-          : 'Please wait a moment. Chatly will reopen automatically.',
+          : 'Please wait a moment. EChatly will reopen automatically.',
         retryText: isVi ? 'Thử lại' : 'Retry',
         closeText: isVi ? 'Đóng' : 'Close',
         isDark,
@@ -3144,8 +3144,8 @@ if (!gotSingleInstanceLock) {
       app.setAppUserModelId('com.chatly.desktop');
     }
     const baseUa = app.userAgentFallback || '';
-    if (!baseUa.includes('ChatlyDesktop/')) {
-      app.userAgentFallback = `${baseUa} ChatlyDesktop/${app.getVersion()}`.trim();
+    if (!baseUa.includes('EChatlyDesktop/')) {
+      app.userAgentFallback = `${baseUa} EChatlyDesktop/${app.getVersion()}`.trim();
     }
     registerCustomProtocol();
     setupPermissions();

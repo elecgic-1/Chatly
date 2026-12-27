@@ -1,5 +1,5 @@
 appId: com.chatly.desktop
-productName: Chatly
+productName: EChatly
 copyright: Copyright © 2026 Elecgic Company
 icon: icons/icon.ico
 directories:
@@ -24,7 +24,7 @@ extraResources:
   - from: updater-bin/ChatlyUpdater.exe
     to: ChatlyUpdater.exe
 protocols:
-  - name: Chatly
+  - name: EChatly
     schemes:
       - chatly
 win:
@@ -41,7 +41,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: Chatly
+  shortcutName: EChatly
   runAfterFinish: true
   installerIcon: icons/icon.ico
   uninstallerIcon: icons/icon.ico

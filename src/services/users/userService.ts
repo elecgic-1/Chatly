@@ -614,7 +614,11 @@ export function isDesktopAppClient(): boolean {
   const bridge = (window as unknown as { chatlyDesktop?: { isDesktop?: boolean } }).chatlyDesktop;
   if (bridge?.isDesktop) return true;
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
-  return ua.includes('ChatlyDesktop') || ua.includes('Electron');
+  return (
+    ua.includes('EChatlyDesktop') ||
+    ua.includes('ChatlyDesktop') ||
+    ua.includes('Electron')
+  );
 }
 
 export function getDeviceLabel(): string {
@@ -632,7 +636,7 @@ export function getDeviceLabel(): string {
           : 'Linux';
 
   if (isDesktop) {
-    return `Chatly Desktop on ${os}`;
+    return `EChatly Desktop on ${os}`;
   }
 
   const browser = ua.includes('Firefox')

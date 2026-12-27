@@ -828,7 +828,9 @@ export default function SettingsPage() {
                 ) : (
                   activeSessions.map((sess) => {
                     const isCurrent = sess.sessionId === currentSessionId;
-                    const isDesktopSess = sess.deviceLabel.startsWith('Chatly Desktop');
+                    const isDesktopSess =
+                      sess.deviceLabel.startsWith('EChatly Desktop') ||
+                      sess.deviceLabel.startsWith('Chatly Desktop');
                     const shortCode = formatShortSessionCode(sess.sessionId);
                     return (
                       <div
@@ -1442,8 +1444,8 @@ export default function SettingsPage() {
               </h2>
               <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92] mt-0.5">
                 {isVi
-                  ? 'Đăng xuất khỏi tài khoản Chatly trên thiết bị này.'
-                  : 'Sign out of your Chatly account on this device.'}
+                  ? 'Đăng xuất khỏi tài khoản EChatly trên thiết bị này.'
+                  : 'Sign out of your EChatly account on this device.'}
               </p>
             </div>
             <button

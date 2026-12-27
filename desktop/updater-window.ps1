@@ -62,12 +62,12 @@ try {
   try { $oldPid = [int]$cfg.oldPid } catch { $oldPid = 0 }
   $isDark = [bool]$cfg.isDark
 
-  $titleText = if ($cfg.title) { [string]$cfg.title } else { 'Updating Chatly' }
+  $titleText = if ($cfg.title) { [string]$cfg.title } else { 'Updating EChatly' }
   $subtitleText = [string]$cfg.subtitle
-  $statusClosing = if ($cfg.statusClosing) { [string]$cfg.statusClosing } else { 'Closing Chatly...' }
+  $statusClosing = if ($cfg.statusClosing) { [string]$cfg.statusClosing } else { 'Closing EChatly...' }
   $statusInstalling = if ($cfg.statusInstalling) { [string]$cfg.statusInstalling } else { 'Installing update...' }
-  $statusRelaunching = if ($cfg.statusRelaunching) { [string]$cfg.statusRelaunching } else { 'Restarting Chatly...' }
-  $footerText = if ($cfg.footer) { [string]$cfg.footer } else { 'Please wait a moment. Chatly will reopen automatically.' }
+  $statusRelaunching = if ($cfg.statusRelaunching) { [string]$cfg.statusRelaunching } else { 'Restarting EChatly...' }
+  $footerText = if ($cfg.footer) { [string]$cfg.footer } else { 'Please wait a moment. EChatly will reopen automatically.' }
 
   if (-not $installerPath -or -not (Test-Path -LiteralPath $installerPath)) {
     Write-UpdaterLog "Installer not found: $installerPath"
@@ -111,7 +111,7 @@ try {
   [xml]$xaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Chatly Updater"
+        Title="EChatly Updater"
         Width="444"
         Height="226"
         WindowStyle="None"
@@ -315,7 +315,7 @@ try {
   $appProcName = if ($appExePath) {
     [System.IO.Path]::GetFileNameWithoutExtension($appExePath)
   } else {
-    'Chatly'
+    'EChatly'
   }
 
   $timer = New-Object System.Windows.Threading.DispatcherTimer

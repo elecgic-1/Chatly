@@ -438,13 +438,13 @@ export default function MainChatPage() {
   useEffect(() => {
     document.title =
       totalUnreadMessages > 0
-        ? `(${totalUnreadMessages}) Chatly`
-        : 'Chatly';
+        ? `(${totalUnreadMessages}) EChatly`
+        : 'EChatly';
     const desktop = (window as { chatlyDesktop?: { setUnreadCount?: (count: number) => void } })
       .chatlyDesktop;
     desktop?.setUnreadCount?.(totalUnreadMessages);
     return () => {
-      document.title = 'Chatly';
+      document.title = 'EChatly';
     };
   }, [totalUnreadMessages]);
 

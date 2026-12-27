@@ -1,0 +1,11 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /admin
+Disallow: /settings
+Disallow: /chat
+Disallow: /call
+Disallow: /friends
+Disallow: /desktop-auth
+
+Sitemap: https://echatly.devs.li/sitemap.xml

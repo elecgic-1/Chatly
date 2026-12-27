@@ -75,7 +75,7 @@ export function isValidPinFormat(pin: string): boolean {
 
 export async function setAppLockPin(pin: string): Promise<void> {
   if (!isAppLockSupported()) {
-    throw new Error('App Lock is only supported in the Chatly desktop app.');
+    throw new Error('App Lock is only supported in the EChatly desktop app.');
   }
   if (!isValidPinFormat(pin)) {
     throw new Error('PIN must be 4 to 6 digits.');

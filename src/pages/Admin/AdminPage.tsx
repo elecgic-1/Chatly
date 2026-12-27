@@ -2299,7 +2299,7 @@ export function AdminPage() {
                                 return { ...prev, desktopDownloadUrl: nextUrl };
                               }
                               const nextHeadline = parsedVer
-                                ? `Chatly v${parsedVer.replace(/^v/i, '')} (Build ${parsedBuild})`
+                                ? `EChatly v${parsedVer.replace(/^v/i, '')} (Build ${parsedBuild})`
                                 : prev.updateTitle;
                               return {
                                 ...prev,
@@ -3095,7 +3095,7 @@ export function AdminPage() {
                         </div>
                         <div className="min-w-0">
                           <h2 className="font-display text-base font-semibold text-rose-700 dark:text-rose-300">
-                            {isVi ? 'Xóa toàn bộ dữ liệu Chatly' : 'Delete all Chatly data'}
+                            {isVi ? 'Xóa toàn bộ dữ liệu EChatly' : 'Delete all EChatly data'}
                           </h2>
                           <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92] mt-1 leading-relaxed">
                             {isVi
@@ -3117,7 +3117,7 @@ export function AdminPage() {
                         className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                       >
                         <Trash2 className="w-4 h-4" />
-                        {isVi ? 'Delete all Chatly data' : 'Delete all Chatly data'}
+                        {isVi ? 'Delete all EChatly data' : 'Delete all EChatly data'}
                       </button>
                     </div>
                   </section>
@@ -3527,7 +3527,7 @@ export function AdminPage() {
                   </div>
                   <div>
                     <h2 className="font-display text-lg font-semibold text-rose-700 dark:text-rose-300">
-                      {isVi ? 'Delete all Chatly data' : 'Delete all Chatly data'}
+                      {isVi ? 'Delete all EChatly data' : 'Delete all EChatly data'}
                     </h2>
                     <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92] mt-0.5 leading-relaxed">
                       {isVi
@@ -3683,7 +3683,7 @@ export function AdminPage() {
                       });
                       setWipeModalOpen(false);
                       showToast(
-                        isVi ? 'Đã xóa sạch dữ liệu Chatly' : 'All Chatly data deleted',
+                        isVi ? 'Đã xóa sạch dữ liệu EChatly' : 'All EChatly data deleted',
                         'success',
                         `Firestore: ${result.firestoreDeleted} · KV: ${result.kvDeleted} · Auth: ${result.authDeleted}`
                       );
@@ -3696,7 +3696,7 @@ export function AdminPage() {
                     } catch (err: unknown) {
                       setWipeError(
                         (err as Error)?.message ||
-                          (isVi ? 'Không thể xóa dữ liệu.' : 'Failed to delete Chatly data.')
+                          (isVi ? 'Không thể xóa dữ liệu.' : 'Failed to delete EChatly data.')
                       );
                     } finally {
                       setWipeRunning(false);

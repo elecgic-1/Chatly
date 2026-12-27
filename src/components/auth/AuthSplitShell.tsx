@@ -32,7 +32,7 @@ export function AuthSplitShell({
         {!imgFailed && (
           <img
             src="/src/assets/images/auth_chatly_atelier_1797639880316.jpg"
-            alt="Chatly studio"
+            alt="EChatly studio"
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
             className="absolute inset-0 w-full h-full object-cover opacity-80"
@@ -47,7 +47,7 @@ export function AuthSplitShell({
                 <span className="w-3.5 h-2.5 rounded-full bg-white" />
               </span>
               <span className="text-[18px] font-bold tracking-[-0.03em] font-display text-white">
-                chatly
+                EChatly
               </span>
             </span>
           </Link>
@@ -84,7 +84,7 @@ export function AuthSplitShell({
         </div>
 
         <div className="relative z-10 flex items-center gap-3 text-xs text-white/55 font-mono">
-          <span>chatly</span>
+          <span>EChatly</span>
           <span aria-hidden="true">·</span>
           <span>{t('auth.shellMeta')}</span>
         </div>

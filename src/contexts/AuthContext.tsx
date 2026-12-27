@@ -600,8 +600,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         reason ||
         latestKickReason ||
         (isVi
-          ? 'Vui lòng đăng nhập lại để tiếp tục sử dụng Chatly.'
-          : 'Please sign in again to continue using Chatly.');
+          ? 'Vui lòng đăng nhập lại để tiếp tục sử dụng EChatly.'
+          : 'Please sign in again to continue using EChatly.');
       setKickNotice({
         kind: 'admin_kick',
         title,
@@ -729,7 +729,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 ? isVi
                   ? `${alert.title || 'Ai đó'} đã chấp nhận lời mời kết bạn`
                   : `${alert.title || 'Someone'} accepted your friend request`
-                : alert.title || 'Chatly';
+                : alert.title || 'EChatly';
 
         showToastRef.current(toastTitle, 'info', alert.content || undefined, {
           onClick: openTarget,

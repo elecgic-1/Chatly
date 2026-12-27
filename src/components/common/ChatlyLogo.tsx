@@ -28,7 +28,7 @@ export function ChatlyLogo({ size = 'md', showText = true, className = '' }: Cha
       </svg>
       {showText && (
         <span className={`${textSize} font-bold tracking-[-0.03em] font-display text-[#141413] dark:text-[#F5F4F0]`}>
-          chatly
+          EChatly
         </span>
       )}
     </span>

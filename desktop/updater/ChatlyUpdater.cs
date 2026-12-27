@@ -168,7 +168,7 @@ namespace ChatlyUpdater
 
             _statusText = !string.IsNullOrWhiteSpace(cfg.statusClosing)
                 ? cfg.statusClosing
-                : "Closing Chatly...";
+                : "Closing EChatly...";
 
             if (!string.IsNullOrWhiteSpace(cfg.iconPath) && File.Exists(cfg.iconPath))
             {
@@ -187,7 +187,7 @@ namespace ChatlyUpdater
                 }
             }
 
-            Text = !string.IsNullOrWhiteSpace(cfg.title) ? cfg.title : "Updating Chatly";
+            Text = !string.IsNullOrWhiteSpace(cfg.title) ? cfg.title : "Updating EChatly";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
             ShowInTaskbar = true;
@@ -319,7 +319,7 @@ namespace ChatlyUpdater
             _phaseStartedUtc = DateTime.UtcNow;
             _statusText = !string.IsNullOrWhiteSpace(_cfg.statusClosing)
                 ? _cfg.statusClosing
-                : "Closing Chatly...";
+                : "Closing EChatly...";
             _errorDetail = "";
 
             Thread worker = new Thread(RunUpdatePipeline);
@@ -393,7 +393,7 @@ namespace ChatlyUpdater
                 _phaseStartedUtc = DateTime.UtcNow;
                 _statusText = !string.IsNullOrWhiteSpace(_cfg.statusRelaunching)
                     ? _cfg.statusRelaunching
-                    : "Restarting Chatly...";
+                    : "Restarting EChatly...";
 
                 DateTime relaunchStart = DateTime.UtcNow;
                 bool seenRunning = false;
@@ -556,7 +556,7 @@ namespace ChatlyUpdater
             string exePath = _cfg.appExePath;
             string procName = !string.IsNullOrWhiteSpace(exePath)
                 ? Path.GetFileNameWithoutExtension(exePath)
-                : "Chatly";
+                : "EChatly";
             try
             {
                 Process[] procs = Process.GetProcessesByName(procName);
@@ -810,7 +810,7 @@ namespace ChatlyUpdater
             {
                 float titleY = hasSubtitle ? headerY + SF(2) : headerY + SF(10);
                 g.DrawString(
-                    !string.IsNullOrWhiteSpace(_cfg.title) ? _cfg.title : "Updating Chatly",
+                    !string.IsNullOrWhiteSpace(_cfg.title) ? _cfg.title : "Updating EChatly",
                     titleFont,
                     titleBrush,
                     new RectangleF(textX, titleY, textWidth, SF(24)),
@@ -948,7 +948,7 @@ namespace ChatlyUpdater
                 using (StringFormat sfTrim = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                 {
                     g.DrawString(
-                        !string.IsNullOrWhiteSpace(_cfg.footer) ? _cfg.footer : "Please wait a moment. Chatly will reopen automatically.",
+                        !string.IsNullOrWhiteSpace(_cfg.footer) ? _cfg.footer : "Please wait a moment. EChatly will reopen automatically.",
                         footerFont,
                         footerBrush,
                         new RectangleF(padX, SF(148), Width - padX * 2, SF(22)),

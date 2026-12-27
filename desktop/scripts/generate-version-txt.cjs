@@ -204,14 +204,14 @@ if (fs.existsSync(blockmapBasePath)) {
 }
 
 const config = readJson(CONFIG_JSON_PATH, {});
-const appUrl = String(config.appUrl || 'https://chatly.devs.li').trim();
+const appUrl = String(config.appUrl || 'https://echatly.devs.li').trim();
 const outFileName = `chatly_version_code_v${version}.txt`;
 const outPath = path.join(RELEASE_DIR, outFileName);
 const builtAt = new Date().toISOString();
 
 const lines = [
   '========================================',
-  '  CHATLY DESKTOP - BUILD NUMBER',
+  '  ECHATLY DESKTOP - BUILD NUMBER',
   '========================================',
   `Version     : v${version}`,
   `Build       : ${buildCode}`,

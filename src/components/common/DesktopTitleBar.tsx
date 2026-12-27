@@ -85,7 +85,7 @@ export function DesktopTitleBar() {
       <div className="flex items-center gap-2 min-w-0 pointer-events-none">
         <ChatlyLogo size="sm" showText={false} className="[&_svg]:w-4.5 [&_svg]:h-4.5" />
         <span className="font-display text-xs font-semibold tracking-tight truncate">
-          Chatly
+          EChatly
         </span>
       </div>
 

@@ -210,7 +210,7 @@ export async function sendMessage(params: {
     );
     for (const [mentionedUid, mentionedOwnerUid] of mentionedOwners) {
       const notifId = `notif_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
-      const safeSender = params.senderName.trim().slice(0, 40) || 'Chatly';
+      const safeSender = params.senderName.trim().slice(0, 40) || 'EChatly';
       const groupLabel = params.conversationTitle?.trim().slice(0, 60);
       const title = groupLabel ? `${safeSender} • ${groupLabel}` : safeSender;
       const body = (previewText || '@mention').trim().slice(0, 300) || '@mention';

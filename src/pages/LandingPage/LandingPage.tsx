@@ -499,7 +499,7 @@ export default function LandingPage() {
                 {!heroImgFailed ? (
                   <img
                     src="/src/assets/images/hero_chatly_editorial_1797639880974.jpg"
-                    alt="Chatly"
+                    alt="EChatly"
                     referrerPolicy="no-referrer"
                     onError={() => setHeroImgFailed(true)}
                     className="w-full h-full object-cover"
@@ -556,7 +556,7 @@ export default function LandingPage() {
                 {!syncImgFailed ? (
                   <img
                     src="/src/assets/images/feature_chatly_sync_1797305370015.jpg"
-                    alt="Chatly"
+                    alt="EChatly"
                     referrerPolicy="no-referrer"
                     onError={() => setSyncImgFailed(true)}
                     className="w-full h-full object-cover"
