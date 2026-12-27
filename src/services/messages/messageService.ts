@@ -435,7 +435,7 @@ export async function sendCallLogMessage(params: {
       conversationId: params.conversationId,
       senderId: params.senderId,
       senderName: params.senderName.slice(0, 60),
-      content: params.summary.slice(0, 200),
+      content: params.summary.slice(0, 300),
       type: 'call',
       readBy: [params.senderId],
       deliveredTo: [params.senderId],
@@ -444,7 +444,7 @@ export async function sendCallLogMessage(params: {
       updatedAt: now,
     });
     batch.update(doc(db, 'conversations', params.conversationId), {
-      lastMessageText: params.summary.slice(0, 200),
+      lastMessageText: params.summary.slice(0, 300),
       lastMessageType: 'call',
       lastMessageSenderId: params.senderId,
       lastMessageAt: now,

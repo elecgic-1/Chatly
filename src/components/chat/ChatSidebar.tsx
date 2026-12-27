@@ -21,6 +21,7 @@ import {
 import { ChatlyLogo } from '../common/ChatlyLogo';
 import { Avatar } from '../common/Avatar';
 import { formatConversationTime } from '../../utils/validation';
+import { getCallLogPreview } from '../../utils/callLog';
 import { isStatusNoteActive } from '../../services/users/userService';
 import { canSeePresence } from '../../services/friends/friendService';
 import { useAuth } from '../../contexts/AuthContext';
@@ -124,7 +125,7 @@ export function ChatSidebar({
   onStartDirectWithUser,
   onReportUser,
 }: ChatSidebarProps) {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const { friendIds } = useAuth();
   const [searchQuery, setSearchQuery] = useState('');
   const [tab, setTab] = useState<SidebarTab>('all');
@@ -232,7 +233,8 @@ export function ChatSidebar({
         if (!isHidden) return false;
         if (!q || (matchedPinQuery && q === matchedPinQuery)) return true;
         const meta = getConversationMeta(conv);
-        const preview = (conv.lastMessageText || '').toLowerCase();
+        const callPrev = getCallLogPreview(conv.lastMessageText, conv.lastMessageType, currentUser.uid, language);
+        const preview = (callPrev ? callPrev.text : conv.lastMessageText || '').toLowerCase();
         return meta.title.toLowerCase().includes(q) || preview.includes(q);
       }
 
@@ -257,7 +259,8 @@ export function ChatSidebar({
 
       if (!q) return true;
       const meta = getConversationMeta(conv);
-      const preview = (conv.lastMessageText || '').toLowerCase();
+      const callPrev = getCallLogPreview(conv.lastMessageText, conv.lastMessageType, currentUser.uid, language);
+      const preview = (callPrev ? callPrev.text : conv.lastMessageText || '').toLowerCase();
       return meta.title.toLowerCase().includes(q) || preview.includes(q);
     });
 
@@ -709,18 +712,41 @@ export function ChatSidebar({
                         </span>
                         {draftText}
                       </p>
-                    ) : (
-                      <p
-                        className={`text-xs truncate ${
-                          unread > 0
-                            ? 'font-medium text-[#141413] dark:text-[#E5E4DE]'
-                            : 'text-[#6E6E68] dark:text-[#9A9A92]'
-                        }`}
-                      >
-                        {conv.lastMessageSenderId === currentUser.uid ? t('sidebar.youPrefix') : ''}
-                        {conv.lastMessageText || t('sidebar.startConversation')}
-                      </p>
-                    )}
+                    ) : (() => {
+                      const callPrev = getCallLogPreview(
+                        conv.lastMessageText,
+                        conv.lastMessageType,
+                        currentUser.uid,
+                        language
+                      );
+                      if (callPrev) {
+                        return (
+                          <p
+                            className={`text-xs truncate ${
+                              callPrev.isMissed
+                                ? 'font-semibold text-rose-600 dark:text-rose-400'
+                                : unread > 0
+                                  ? 'font-medium text-[#141413] dark:text-[#E5E4DE]'
+                                  : 'text-[#6E6E68] dark:text-[#9A9A92]'
+                            }`}
+                          >
+                            {callPrev.text}
+                          </p>
+                        );
+                      }
+                      return (
+                        <p
+                          className={`text-xs truncate ${
+                            unread > 0
+                              ? 'font-medium text-[#141413] dark:text-[#E5E4DE]'
+                              : 'text-[#6E6E68] dark:text-[#9A9A92]'
+                          }`}
+                        >
+                          {conv.lastMessageSenderId === currentUser.uid ? t('sidebar.youPrefix') : ''}
+                          {conv.lastMessageText || t('sidebar.startConversation')}
+                        </p>
+                      );
+                    })()}
                     <div className="flex items-center gap-1 shrink-0">
                       {unread > 0 && (
                         <span className="min-w-4.5 h-4.5 px-1.5 rounded-full bg-[#2563EB] dark:bg-[#3B82F6] text-white text-[10px] font-mono font-semibold flex items-center justify-center tabular-nums">

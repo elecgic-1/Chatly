@@ -168,7 +168,7 @@ export default function LandingPage() {
                 className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D8D8D2] dark:border-[#2C2C28] text-xs font-semibold text-[#141413] dark:text-[#F5F4F0] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] transition-colors whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
-                {t('common.download')}
+                {t('nav.downloadForWindows')}
               </a>
             )}
             <Link
@@ -227,7 +227,7 @@ export default function LandingPage() {
                   className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl border border-[#2563EB]/35 dark:border-[#60A5FA]/35 bg-[#2563EB]/8 hover:bg-[#2563EB]/14 text-[#2563EB] dark:text-[#60A5FA] text-sm font-semibold transition-colors whitespace-nowrap"
                 >
                   <Download className="w-4 h-4" />
-                  {t('common.download')}
+                  {t('nav.downloadForWindows')}
                 </a>
               )}
             </div>

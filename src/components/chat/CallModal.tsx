@@ -31,6 +31,7 @@ import type { CallSession, CallType } from '../../types/chatly';
 import { useToast } from '../../contexts/ToastContext';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { startCallRingtoneLoop } from '../../utils/validation';
+import { encodeCallLog } from '../../utils/callLog';
 import {
   ScreenSharePickerModal,
   type DesktopScreenSource,
@@ -512,7 +513,14 @@ export function CallModal({
       await updateCallStatus(activeCallId, 'missed');
       postCallLogOnce(
         outgoingTarget.conversationId,
-        outgoingTarget.callType === 'video' ? t('call.missedVideoLog') : t('call.missedVoiceLog')
+        encodeCallLog({
+          v: 1,
+          callType: outgoingTarget.callType,
+          status: 'missed',
+          callerId: currentUid,
+          calleeId: outgoingTarget.calleeId,
+          durationSec: 0,
+        })
       );
       showToast(t('call.noAnswer'), 'info', t('call.didNotAnswer', { name: outgoingTarget.calleeName }));
       safeClose();
@@ -728,7 +736,14 @@ export function CallModal({
       await updateCallStatus(incomingCall.id, 'rejected');
       postCallLogOnce(
         incomingCall.conversationId,
-        incomingCall.callType === 'video' ? t('call.declinedVideoLog') : t('call.declinedVoiceLog')
+        encodeCallLog({
+          v: 1,
+          callType: incomingCall.callType,
+          status: 'rejected',
+          callerId: incomingCall.callerId,
+          calleeId: incomingCall.calleeId,
+          durationSec: 0,
+        })
       );
     }
     safeClose();
@@ -740,16 +755,28 @@ export function CallModal({
     if (id) {
       await updateCallStatus(id, 'ended');
     }
-    const label = activeCallType === 'video' ? t('call.videoCallLabel') : t('call.voiceCallLabel');
-    const summary =
-      durationRef.current > 0
-        ? `${label} · ${formatDuration(durationRef.current)}`
-        : callState?.status === 'accepted' || acceptedLocally
-          ? t('call.callEndedLog', { label })
-          : activeCallType === 'video'
-            ? t('call.missedVideoLog')
-            : t('call.missedVoiceLog');
-    postCallLogOnce(convId, summary);
+    const callerId = outgoingTarget ? currentUid : incomingCall?.callerId || currentUid;
+    const calleeId = outgoingTarget
+      ? outgoingTarget.calleeId
+      : incomingCall?.calleeId || currentUid;
+    const wasAnswered =
+      durationRef.current > 0 || callState?.status === 'accepted' || acceptedLocally;
+    const status = wasAnswered
+      ? 'completed'
+      : outgoingTarget
+        ? 'cancelled'
+        : 'rejected';
+    postCallLogOnce(
+      convId,
+      encodeCallLog({
+        v: 1,
+        callType: activeCallType,
+        status,
+        callerId,
+        calleeId,
+        durationSec: durationRef.current > 0 ? Math.round(durationRef.current) : 0,
+      })
+    );
     safeClose();
   };
 

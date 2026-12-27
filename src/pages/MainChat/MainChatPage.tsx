@@ -78,6 +78,7 @@ import {
   evaluateInteractionPermission,
 } from '../../services/friends/friendService';
 import { formatConversationTime, playChimeSound } from '../../utils/validation';
+import { getCallLogPreview } from '../../utils/callLog';
 import {
   getAllChatDrafts,
   subscribeChatDrafts,
@@ -189,6 +190,8 @@ export default function MainChatPage() {
   navigateRef.current = navigate;
   const tRef = useRef(t);
   tRef.current = t;
+  const languageRef = useRef(language);
+  languageRef.current = language;
   const sendingScheduledIdsRef = useRef<Set<string>>(new Set());
   const conversationsRef = useRef<Conversation[]>(conversations);
   conversationsRef.current = conversations;
@@ -240,7 +243,13 @@ export default function MainChatPage() {
             playChimeSound('message');
           }
           if (privateInfo?.settings?.messageNotifications !== false && !isMuted) {
-            const preview = c.lastMessageText || tRef.current('chat.receivedMsg');
+            const callPrev = getCallLogPreview(
+              c.lastMessageText,
+              c.lastMessageType,
+              profile.uid,
+              languageRef.current
+            );
+            const preview = callPrev ? callPrev.text : c.lastMessageText || tRef.current('chat.receivedMsg');
             const senderId = c.lastMessageSenderId;
 
             const notifyWithSender = (senderProfile?: UserPublicProfile | null) => {
@@ -716,7 +725,7 @@ export default function MainChatPage() {
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#E4E4E0] dark:border-[#282825] bg-[#F7F7F5] dark:bg-[#0C0C0B] hover:border-[#2563EB]/50 text-[#141413] dark:text-[#F5F4F0] hover:text-[#2563EB] dark:hover:text-[#60A5FA] text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">{t('common.download')}</span>
+              <span className="hidden xl:inline">{t('nav.downloadForWindows')}</span>
             </a>
           )}
 
@@ -1214,9 +1223,25 @@ export default function MainChatPage() {
                                 <p className="text-sm font-semibold text-[#141413] dark:text-[#F5F4F0] truncate">
                                   {meta.title}
                                 </p>
-                                <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92] truncate">
-                                  {conv.lastMessageText || t('chat.openConversation')}
-                                </p>
+                                {(() => {
+                                  const callPrev = getCallLogPreview(
+                                    conv.lastMessageText,
+                                    conv.lastMessageType,
+                                    profile.uid,
+                                    language
+                                  );
+                                  return (
+                                    <p
+                                      className={`text-xs truncate ${
+                                        callPrev?.isMissed
+                                          ? 'font-semibold text-rose-600 dark:text-rose-400'
+                                          : 'text-[#6E6E68] dark:text-[#9A9A92]'
+                                      }`}
+                                    >
+                                      {callPrev ? callPrev.text : conv.lastMessageText || t('chat.openConversation')}
+                                    </p>
+                                  );
+                                })()}
                               </div>
                             </div>
                             <div className="flex items-center gap-2 shrink-0">

@@ -46,6 +46,7 @@ export const TRANSLATIONS: Record<AppLanguage, Record<string, string>> = {
     'nav.setStatus': 'Set status',
     'nav.updateNote': 'Update your 24h note',
     'nav.downloadDesktop': 'Download Chatly Desktop',
+    'nav.downloadForWindows': 'Download for Windows',
     'nav.adminPanel': 'Admin Panel',
 
     // Sidebar
@@ -1652,6 +1653,7 @@ export const TRANSLATIONS: Record<AppLanguage, Record<string, string>> = {
     'nav.setStatus': 'Đặt ghi chú',
     'nav.updateNote': 'Cập nhật ghi chú 24h',
     'nav.downloadDesktop': 'Tải Chatly Desktop',
+    'nav.downloadForWindows': 'Tải về cho Windows',
     'nav.adminPanel': 'Trang Quản trị',
 
     // Sidebar

@@ -30,6 +30,10 @@ import {
   BarChart3,
   ArrowDown,
   PhoneCall,
+  PhoneIncoming,
+  PhoneOutgoing,
+  PhoneMissed,
+  PhoneOff,
   Plus,
   LogOut,
   Lock,
@@ -39,6 +43,7 @@ import {
   Scissors,
   Eye,
 } from 'lucide-react';
+import { getCallLogDisplay, parseCallLog } from '../../utils/callLog';
 import { Avatar } from '../common/Avatar';
 import { ConfirmModal } from '../common/ConfirmModal';
 import { StoredFileButton, StoredImage, StoredVideo } from '../common/StoredMedia';
@@ -200,7 +205,7 @@ export function ChatWindow({
   onConsumedDroppedFiles,
 }: ChatWindowProps) {
   const { showToast } = useToast();
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const { friendIds, friendRequests } = useAuth();
   const [friendActionBusy, setFriendActionBusy] = useState(false);
   const [confirmLeaveOpen, setConfirmLeaveOpen] = useState(false);
@@ -1273,6 +1278,38 @@ export function ChatWindow({
             }
 
             if (msg.type === 'call') {
+              const callPayload = parseCallLog(msg.content);
+              if (!callPayload) {
+                return (
+                  <div key={msg.id} id={`msg-${msg.id}`}>
+                    {showDateDivider && (
+                      <div className="my-4 text-center">
+                        <span className="text-[11px] font-mono text-[#9A9A92]">{dateLabel}</span>
+                      </div>
+                    )}
+                    <div className="my-3 flex justify-center">
+                      <div className="inline-flex items-center gap-2 rounded-xl border border-[#E4E4E0] dark:border-[#282825] bg-[#FFFFFF] dark:bg-[#181816] px-3.5 py-1.5 text-xs text-[#6E6E68] dark:text-[#D5D4CE]">
+                        <PhoneCall className={`w-3.5 h-3.5 ${theme.accentText}`} />
+                        <span>{msg.content}</span>
+                        <span className="text-[#9A9A92] font-mono tabular-nums">
+                          · {formatMessageTime(msg.createdAt)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
+              const info = getCallLogDisplay(callPayload, currentUser.uid, language);
+              const isVideoCall = info.callType === 'video';
+              const iconBgClass = info.isMissed
+                ? 'bg-rose-500/12 text-rose-600 dark:text-rose-400'
+                : info.isRejectedOrCancelled
+                  ? 'bg-amber-500/12 text-amber-600 dark:text-amber-400'
+                  : info.isOutgoing
+                    ? 'bg-[#2563EB]/12 text-[#2563EB] dark:text-[#60A5FA]'
+                    : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400';
+
               return (
                 <div key={msg.id} id={`msg-${msg.id}`}>
                   {showDateDivider && (
@@ -1280,13 +1317,65 @@ export function ChatWindow({
                       <span className="text-[11px] font-mono text-[#9A9A92]">{dateLabel}</span>
                     </div>
                   )}
-                  <div className="my-3 flex justify-center">
-                    <div className="inline-flex items-center gap-2 rounded-xl border border-[#E4E4E0] dark:border-[#282825] bg-[#FFFFFF] dark:bg-[#181816] px-3.5 py-1.5 text-xs text-[#6E6E68] dark:text-[#D5D4CE]">
-                      <PhoneCall className={`w-3.5 h-3.5 ${theme.accentText}`} />
-                      <span>{msg.content}</span>
-                      <span className="text-[#9A9A92] font-mono tabular-nums">
-                        · {formatMessageTime(msg.createdAt)}
-                      </span>
+                  <div
+                    className={`my-2.5 flex ${info.isOutgoing ? 'justify-end' : 'justify-start'}`}
+                  >
+                    <div
+                      className={`w-[236px] max-w-[82%] rounded-2xl border overflow-hidden shadow-xs ${
+                        info.isMissed
+                          ? 'border-rose-300/70 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/20'
+                          : 'border-[#E4E4E0] dark:border-[#2C2C28] bg-[#FFFFFF] dark:bg-[#181816]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 px-3.5 py-3">
+                        <div
+                          className={`w-9 h-9 rounded-full shrink-0 flex items-center justify-center ${iconBgClass}`}
+                        >
+                          {info.isMissed ? (
+                            <PhoneMissed className="w-4.5 h-4.5" />
+                          ) : info.isRejectedOrCancelled ? (
+                            <PhoneOff className="w-4.5 h-4.5" />
+                          ) : isVideoCall ? (
+                            <Video className="w-4.5 h-4.5" />
+                          ) : info.isOutgoing ? (
+                            <PhoneOutgoing className="w-4.5 h-4.5" />
+                          ) : (
+                            <PhoneIncoming className="w-4.5 h-4.5" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p
+                            className={`text-sm font-semibold leading-snug truncate ${
+                              info.isMissed
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-[#141413] dark:text-[#F5F4F0]'
+                            }`}
+                          >
+                            {info.title}
+                          </p>
+                          <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92] truncate mt-0.5 tabular-nums">
+                            {info.subtitle} · {formatMessageTime(msg.createdAt)}
+                          </p>
+                        </div>
+                      </div>
+                      {!isGroup && (
+                        <button
+                          type="button"
+                          onClick={() => handleCallClick(info.callType)}
+                          className={`w-full py-2 px-3 border-t text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                            info.isMissed
+                              ? 'border-rose-200/80 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 hover:bg-rose-100/70 dark:hover:bg-rose-950/40'
+                              : 'border-[#EFEFEC] dark:border-[#262623] text-[#2563EB] dark:text-[#60A5FA] hover:bg-[#F7F7F5] dark:hover:bg-[#232320]'
+                          }`}
+                        >
+                          {isVideoCall ? (
+                            <Video className="w-3.5 h-3.5" />
+                          ) : (
+                            <Phone className="w-3.5 h-3.5" />
+                          )}
+                          <span>{info.ctaLabel}</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
