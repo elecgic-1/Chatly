@@ -18,6 +18,7 @@ import {
   Shield,
   UserPlus,
   Lock,
+  FolderLock,
 } from 'lucide-react';
 import { db } from '../../services/firebase/config';
 import { useAuth } from '../../contexts/AuthContext';
@@ -685,6 +686,13 @@ export default function MainChatPage() {
             >
               <Users className="w-3.5 h-3.5" />
               {t('nav.groups')}
+            </Link>
+            <Link
+              to="/documents"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[#6E6E68] dark:text-[#9A9A92] hover:text-[#141413] dark:hover:text-[#F5F4F0] hover:bg-[#F7F7F5] dark:hover:bg-[#1E1E1B] text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+            >
+              <FolderLock className="w-3.5 h-3.5" />
+              {t('nav.myDoc')}
             </Link>
           </nav>
         </div>

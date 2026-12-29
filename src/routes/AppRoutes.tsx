@@ -28,6 +28,7 @@ const PrivacySettingsPage = lazy(() => import('../pages/Settings/PrivacySettings
 const DesktopAuthPage = lazy(() => import('../pages/DesktopAuth/DesktopAuthPage'));
 const CallPage = lazy(() => import('../pages/Call/CallPage'));
 const AdminPage = lazy(() => import('../pages/Admin/AdminPage'));
+const MyDocumentPage = lazy(() => import('../pages/MyDocument/MyDocumentPage'));
 const NotFoundPage = lazy(() => import('../pages/NotFound/NotFoundPage'));
 
 const PENDING_JOIN_KEY = 'chatly_pending_join_path';
@@ -354,6 +355,14 @@ export function AppRoutes() {
           element={
             <ProtectedRoute>
               <GroupChatPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/documents"
+          element={
+            <ProtectedRoute>
+              <MyDocumentPage />
             </ProtectedRoute>
           }
         />

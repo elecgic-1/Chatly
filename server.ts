@@ -413,7 +413,7 @@ async function verifyBearerToken(req: express.Request): Promise<{ uid: string; e
 }
 
 const UPLOAD_ROOT = path.join(DATA_DIR, 'uploads');
-const SAFE_UPLOAD_FOLDERS = new Set(['conversations', 'avatars', 'groups']);
+const SAFE_UPLOAD_FOLDERS = new Set(['conversations', 'avatars', 'groups', 'documents']);
 const ALLOWED_UPLOAD_MIME_TO_EXT: Record<string, string> = {
   'image/jpeg': '.jpg',
   'image/png': '.png',
@@ -575,7 +575,7 @@ async function startServer() {
   // Authenticated file upload to Backblaze B2
   app.post(
     '/api/storage/upload',
-    express.raw({ type: '*/*', limit: '52mb' }),
+    express.raw({ type: '*/*', limit: '22mb' }),
     async (req, res) => {
       if (!isB2Configured()) {
         res.status(503).json({
@@ -618,7 +618,7 @@ async function startServer() {
       const isVideo = mimeRaw.startsWith('video/');
       const isAudio = mimeRaw.startsWith('audio/');
       const maxBytes = isVideo
-        ? 50 * 1024 * 1024
+        ? 20 * 1024 * 1024
         : isAudio
           ? 15 * 1024 * 1024
           : isImage
@@ -627,7 +627,7 @@ async function startServer() {
       if (bodyBuffer.length > maxBytes) {
         res.status(413).json({
           message: isVideo
-            ? 'Videos must be 50 MB or smaller.'
+            ? 'Videos must be 20 MB or smaller.'
             : isAudio
               ? 'Voice messages must be 15 MB or smaller.'
               : isImage
@@ -781,7 +781,12 @@ async function startServer() {
 
       res.status(b2Resp.status);
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader(
+        'Cache-Control',
+        folder === 'documents'
+          ? 'private, max-age=31536000, immutable'
+          : 'public, max-age=31536000, immutable'
+      );
       res.setHeader('Content-Type', matchedMime);
       const len = b2Resp.headers.get('content-length');
       if (len) res.setHeader('Content-Length', len);
@@ -801,10 +806,123 @@ async function startServer() {
     }
   });
 
+  // Owner-only delete for My Document files stored in Backblaze B2
+  app.delete('/api/storage/file/documents/:ownerUid/:fileName', async (req, res) => {
+    if (!isB2Configured()) {
+      res.status(503).json({ ok: false, message: 'Backblaze B2 storage is not configured.' });
+      return;
+    }
+    const decoded = await verifyBearerToken(req);
+    if (!decoded) {
+      res.status(401).json({ message: 'Authentication required to delete documents.' });
+      return;
+    }
+    if (!checkRateLimit(`b2_del:${decoded.uid}`, 120, 10 * 60 * 1000)) {
+      res.status(429).json({ message: 'Too many delete requests. Please wait a moment.' });
+      return;
+    }
+
+    const { ownerUid, fileName } = req.params;
+    if (
+      !/^[a-zA-Z0-9_-]{1,128}$/.test(ownerUid) ||
+      !/^[a-zA-Z0-9._-]{1,160}$/.test(fileName) ||
+      fileName.includes('..')
+    ) {
+      res.status(400).json({ message: 'Invalid document delete path.' });
+      return;
+    }
+    const expectedOwnerFolder = decoded.uid.replace(/[^a-zA-Z0-9_-]/g, '');
+    if (ownerUid !== expectedOwnerFolder) {
+      res.status(403).json({ message: 'Forbidden: you can only delete your own documents.' });
+      return;
+    }
+
+    const objectKey = `documents/${ownerUid}/${fileName}`;
+    try {
+      let b2Auth = await getB2Auth();
+      const listFiles = (token: string, apiUrl: string, bucketId: string) =>
+        fetch(`${apiUrl}/b2api/v3/b2_list_file_names`, {
+          method: 'POST',
+          headers: {
+            Authorization: token,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            bucketId,
+            prefix: objectKey,
+            maxFileCount: 5,
+          }),
+        });
+
+      let listResp = await listFiles(b2Auth.authorizationToken, b2Auth.apiUrl, b2Auth.bucketId);
+      if (listResp.status === 401) {
+        b2Auth = await getB2Auth(true);
+        listResp = await listFiles(b2Auth.authorizationToken, b2Auth.apiUrl, b2Auth.bucketId);
+      }
+      if (listResp.status === 403) {
+        res.status(200).json({ ok: false, skipped: true, reason: 'b2_key_no_list_or_delete' });
+        return;
+      }
+      if (!listResp.ok) {
+        res.status(502).json({ message: `Backblaze B2 list error (${listResp.status}).` });
+        return;
+      }
+      const listData = (await listResp.json()) as {
+        files?: Array<{ fileId?: string; fileName?: string }>;
+      };
+      const exactMatches = (listData.files || []).filter(
+        (f) => f.fileName === objectKey && typeof f.fileId === 'string' && f.fileId.length > 0
+      );
+      if (exactMatches.length === 0) {
+        res.json({ ok: true, deleted: false });
+        return;
+      }
+
+      let deletedCount = 0;
+      for (const match of exactMatches) {
+        let delResp = await fetch(`${b2Auth.apiUrl}/b2api/v3/b2_delete_file_version`, {
+          method: 'POST',
+          headers: {
+            Authorization: b2Auth.authorizationToken,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            fileName: match.fileName,
+            fileId: match.fileId,
+          }),
+        });
+        if (delResp.status === 401) {
+          b2Auth = await getB2Auth(true);
+          delResp = await fetch(`${b2Auth.apiUrl}/b2api/v3/b2_delete_file_version`, {
+            method: 'POST',
+            headers: {
+              Authorization: b2Auth.authorizationToken,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              fileName: match.fileName,
+              fileId: match.fileId,
+            }),
+          });
+        }
+        if (delResp.status === 403) {
+          res.status(200).json({ ok: false, skipped: true, reason: 'b2_key_no_delete_permission' });
+          return;
+        }
+        if (delResp.ok) {
+          deletedCount += 1;
+        }
+      }
+      res.json({ ok: true, deleted: deletedCount > 0, deletedCount });
+    } catch {
+      res.status(502).json({ message: 'Failed to delete document from Backblaze B2.' });
+    }
+  });
+
   // Authenticated file upload endpoint (fallback when Firebase Storage is unprovisioned)
   app.post(
     '/api/uploads',
-    express.raw({ type: '*/*', limit: '52mb' }),
+    express.raw({ type: '*/*', limit: '22mb' }),
     async (req, res) => {
       const decoded = await verifyBearerToken(req);
       if (!decoded) {
@@ -837,7 +955,7 @@ async function startServer() {
       const isVideo = mimeRaw.startsWith('video/');
       const isAudio = mimeRaw.startsWith('audio/');
       const maxBytes = isVideo
-        ? 50 * 1024 * 1024
+        ? 20 * 1024 * 1024
         : isAudio
           ? 15 * 1024 * 1024
           : isImage
@@ -846,7 +964,7 @@ async function startServer() {
       if (bodyBuffer.length > maxBytes) {
         res.status(413).json({
           message: isVideo
-            ? 'Videos must be 50 MB or smaller.'
+            ? 'Videos must be 20 MB or smaller.'
             : isAudio
               ? 'Voice messages must be 15 MB or smaller.'
               : isImage

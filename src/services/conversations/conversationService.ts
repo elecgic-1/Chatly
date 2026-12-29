@@ -194,7 +194,12 @@ export function subscribeUserConversations(
           ...(d.data() as Omit<Conversation, 'id'>),
           id: d.id,
         }))
-        .filter((c) => c.participants.includes(uid));
+        .filter(
+          (c) =>
+            c.participants.includes(uid) &&
+            !c.id.startsWith('mydoc_') &&
+            !(c.directKey && c.directKey.startsWith('mydoc_'))
+        );
       list.sort((a, b) => {
         const bMs = b.lastMessageAt?.toMillis?.() ?? b.updatedAt?.toMillis?.() ?? 0;
         const aMs = a.lastMessageAt?.toMillis?.() ?? a.updatedAt?.toMillis?.() ?? 0;

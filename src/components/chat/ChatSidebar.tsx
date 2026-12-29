@@ -17,6 +17,7 @@ import {
   EyeOff,
   Eye,
   Lock,
+  FolderLock,
 } from 'lucide-react';
 import { ChatlyLogo } from '../common/ChatlyLogo';
 import { Avatar } from '../common/Avatar';
@@ -325,6 +326,14 @@ export function ChatSidebar({
           >
             <SquarePen className="w-4 h-4" />
           </button>
+          <Link
+            to="/documents"
+            title={t('myDoc.title')}
+            aria-label={t('myDoc.title')}
+            className="p-2 rounded-xl text-[#2563EB] dark:text-[#60A5FA] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] transition-colors"
+          >
+            <FolderLock className="w-4 h-4" />
+          </Link>
           <div className="w-7 h-px bg-[#E4E4E0] dark:bg-[#282825] my-0.5" />
           <div className="flex flex-col items-center gap-2 overflow-y-auto max-h-[68vh] w-full px-2">
             {visibleCollapsed.map((conv) => {
@@ -535,6 +544,30 @@ export function ChatSidebar({
 
       {/* Conversation List */}
       <div className="flex-1 overflow-y-auto px-2 py-2 space-y-1">
+        {/* Pinned My Document / Tài liệu của tôi shortcut */}
+        {!showHiddenList && !searchQuery.trim() && tab !== 'archived' && tab !== 'unread' && tab !== 'groups' && (
+          <Link
+            to="/documents"
+            className="w-full flex items-center gap-3 px-2.5 py-2 rounded-xl hover:bg-[#F4F4F1] dark:hover:bg-[#1B1B19] border border-transparent hover:border-[#E4E4E0] dark:hover:border-[#282825] transition-all mb-1"
+          >
+            <div className="w-9 h-9 rounded-full bg-[#2563EB]/12 dark:bg-[#60A5FA]/15 text-[#2563EB] dark:text-[#60A5FA] flex items-center justify-center shrink-0">
+              <FolderLock className="w-4 h-4" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[13.5px] font-semibold text-[#141413] dark:text-[#F5F4F0] truncate">
+                  {t('myDoc.title')}
+                </span>
+                <span className="font-mono text-[10px] text-[#85847E] shrink-0">
+                  100 MB
+                </span>
+              </div>
+              <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92] truncate">
+                {t('myDoc.sidebarHint')}
+              </p>
+            </div>
+          </Link>
+        )}
         {showHiddenList && (
           <div className="flex items-center justify-between gap-2 px-2.5 py-2 mb-1 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/25 text-xs text-[#2563EB] dark:text-[#60A5FA]">
             <span className="inline-flex items-center gap-1.5 font-semibold truncate">

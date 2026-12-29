@@ -1130,7 +1130,7 @@ function getBundledDesktopFallback() {
   };
 }
 
-const SAFE_STORAGE_FOLDERS = new Set(['conversations', 'avatars', 'groups']);
+const SAFE_STORAGE_FOLDERS = new Set(['conversations', 'avatars', 'groups', 'documents']);
 const STORAGE_MIME_TO_EXT: Record<string, string> = {
   'image/jpeg': '.jpg',
   'image/png': '.png',
@@ -1436,7 +1436,7 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
     const isVideo = mimeRaw.startsWith('video/');
     const isAudio = mimeRaw.startsWith('audio/');
     const maxBytes = isVideo
-      ? 50 * 1024 * 1024
+      ? 20 * 1024 * 1024
       : isAudio
         ? 15 * 1024 * 1024
         : isImage
@@ -1446,7 +1446,7 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
       return jsonResponse(
         {
           message: isVideo
-            ? 'Videos must be 50 MB or smaller.'
+            ? 'Videos must be 20 MB or smaller.'
             : isAudio
               ? 'Voice messages must be 15 MB or smaller.'
               : isImage
@@ -1631,7 +1631,12 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
 
       const respHeaders = new Headers();
       respHeaders.set('X-Content-Type-Options', 'nosniff');
-      respHeaders.set('Cache-Control', 'public, max-age=31536000, immutable');
+      respHeaders.set(
+        'Cache-Control',
+        folder === 'documents'
+          ? 'private, max-age=31536000, immutable'
+          : 'public, max-age=31536000, immutable'
+      );
       respHeaders.set('Content-Type', matchedMime);
       const len = b2Resp.headers.get('content-length');
       if (len) respHeaders.set('Content-Length', len);
@@ -1650,6 +1655,121 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
       });
     } catch {
       return jsonResponse({ message: 'Failed to retrieve file from Backblaze B2.' }, 502);
+    }
+  }
+
+  // DELETE /api/storage/file/documents/:ownerUid/:fileName — Owner-only delete from Backblaze B2
+  if (method === 'DELETE' && path.startsWith('/api/storage/file/documents/')) {
+    if (!isB2Configured(env)) {
+      return jsonResponse({ ok: false, message: 'Backblaze B2 storage is not configured.' }, 503);
+    }
+    const user = await verifyBearerToken(request, env);
+    if (!user) {
+      return jsonResponse({ message: 'Authentication required to delete documents.' }, 401);
+    }
+    if (!(await checkRateLimit(env, `b2_del:${user.uid}`, 120, 10 * 60 * 1000))) {
+      return jsonResponse({ message: 'Too many delete requests. Please wait a moment.' }, 429);
+    }
+
+    const parts = path.slice('/api/storage/file/documents/'.length).split('/');
+    if (parts.length !== 2) {
+      return jsonResponse({ message: 'Invalid document delete path.' }, 400);
+    }
+    let ownerUid = '';
+    let fileName = '';
+    try {
+      ownerUid = decodeURIComponent(parts[0] || '');
+      fileName = decodeURIComponent(parts[1] || '');
+    } catch {
+      return jsonResponse({ message: 'Invalid document delete path.' }, 400);
+    }
+    if (
+      !/^[a-zA-Z0-9_-]{1,128}$/.test(ownerUid) ||
+      !/^[a-zA-Z0-9._-]{1,160}$/.test(fileName) ||
+      fileName.includes('..')
+    ) {
+      return jsonResponse({ message: 'Invalid document delete path.' }, 400);
+    }
+    const expectedOwnerFolder = user.uid.replace(/[^a-zA-Z0-9_-]/g, '');
+    if (ownerUid !== expectedOwnerFolder) {
+      return jsonResponse({ message: 'Forbidden: you can only delete your own documents.' }, 403);
+    }
+
+    const objectKey = `documents/${ownerUid}/${fileName}`;
+    try {
+      let b2Auth = await getB2Auth(env);
+      const listFiles = (token: string, apiUrl: string, bucketId: string) =>
+        fetch(`${apiUrl}/b2api/v3/b2_list_file_names`, {
+          method: 'POST',
+          headers: {
+            Authorization: token,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            bucketId,
+            prefix: objectKey,
+            maxFileCount: 5,
+          }),
+        });
+
+      let listResp = await listFiles(b2Auth.authorizationToken, b2Auth.apiUrl, b2Auth.bucketId);
+      if (listResp.status === 401) {
+        b2Auth = await getB2Auth(env, true);
+        listResp = await listFiles(b2Auth.authorizationToken, b2Auth.apiUrl, b2Auth.bucketId);
+      }
+      if (listResp.status === 403) {
+        return jsonResponse({ ok: false, skipped: true, reason: 'b2_key_no_list_or_delete' }, 200);
+      }
+      if (!listResp.ok) {
+        return jsonResponse({ message: `Backblaze B2 list error (${listResp.status}).` }, 502);
+      }
+      const listData = (await listResp.json()) as {
+        files?: Array<{ fileId?: string; fileName?: string }>;
+      };
+      const exactMatches = (listData.files || []).filter(
+        (f) => f.fileName === objectKey && typeof f.fileId === 'string' && f.fileId.length > 0
+      );
+      if (exactMatches.length === 0) {
+        return jsonResponse({ ok: true, deleted: false });
+      }
+
+      let deletedCount = 0;
+      for (const match of exactMatches) {
+        let delResp = await fetch(`${b2Auth.apiUrl}/b2api/v3/b2_delete_file_version`, {
+          method: 'POST',
+          headers: {
+            Authorization: b2Auth.authorizationToken,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            fileName: match.fileName,
+            fileId: match.fileId,
+          }),
+        });
+        if (delResp.status === 401) {
+          b2Auth = await getB2Auth(env, true);
+          delResp = await fetch(`${b2Auth.apiUrl}/b2api/v3/b2_delete_file_version`, {
+            method: 'POST',
+            headers: {
+              Authorization: b2Auth.authorizationToken,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              fileName: match.fileName,
+              fileId: match.fileId,
+            }),
+          });
+        }
+        if (delResp.status === 403) {
+          return jsonResponse({ ok: false, skipped: true, reason: 'b2_key_no_delete_permission' }, 200);
+        }
+        if (delResp.ok) {
+          deletedCount += 1;
+        }
+      }
+      return jsonResponse({ ok: true, deleted: deletedCount > 0, deletedCount });
+    } catch {
+      return jsonResponse({ message: 'Failed to delete document from Backblaze B2.' }, 502);
     }
   }
 

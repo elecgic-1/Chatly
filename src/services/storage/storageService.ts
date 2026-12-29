@@ -55,7 +55,7 @@ async function isB2BackendAvailable(): Promise<boolean> {
 
 function uploadFileToB2(params: {
   file: File;
-  folder: 'conversations' | 'avatars' | 'groups';
+  folder: 'conversations' | 'avatars' | 'groups' | 'documents';
   mimeType: string;
   onProgress?: (percent: number) => void;
 }): { promise: Promise<{ url: string; storagePath: string; size: number; mimeType: string }>; cancel: () => void } {
@@ -212,7 +212,7 @@ export function validateAttachmentFile(file: File): {
   }
   if (ALLOWED_VIDEO_TYPES.includes(mimeType)) {
     if (file.size > LIMITS.MAX_VIDEO_BYTES) {
-      throw new Error('Videos must be 50 MB or smaller.');
+      throw new Error('Videos must be 20 MB or smaller.');
     }
     return { kind: 'video', mimeType };
   }
@@ -487,4 +487,111 @@ export async function uploadGroupAvatar(
     mimeType: effectiveMime,
   });
   return uploaded.url;
+}
+
+export function uploadPersonalDocumentFile(params: {
+  file: File;
+  ownerUid: string;
+  conversationId: string;
+  onProgress?: (percent: number) => void;
+}): UploadHandle {
+  const { kind, mimeType } = validateAttachmentFile(params.file);
+  let cancelB2: (() => void) | null = null;
+  let cancelled = false;
+
+  const promise = (async (): Promise<MessageAttachment> => {
+    const preparedFile = kind === 'image' ? await compressImageFile(params.file, 1600, 0.86) : params.file;
+    const effectiveMime = kind === 'image' ? preparedFile.type || mimeType : mimeType;
+    if (cancelled) {
+      throw new Error('Upload cancelled.');
+    }
+
+    if (await isB2BackendAvailable()) {
+      const b2Handle = uploadFileToB2({
+        file: preparedFile,
+        folder: 'documents',
+        mimeType: effectiveMime,
+        onProgress: params.onProgress,
+      });
+      cancelB2 = b2Handle.cancel;
+      try {
+        const uploaded = await b2Handle.promise;
+        return {
+          url: uploaded.url,
+          name: params.file.name,
+          size: uploaded.size,
+          mimeType: uploaded.mimeType || effectiveMime,
+          storagePath: uploaded.storagePath,
+          kind,
+        };
+      } catch (err) {
+        if (cancelled || (err as Error)?.message === 'Upload cancelled.') {
+          throw err;
+        }
+        const status = (err as { status?: number })?.status || 0;
+        if (status !== 503) {
+          throw err;
+        }
+      } finally {
+        cancelB2 = null;
+      }
+    }
+
+    // Fallback to chunked Firestore storage only if B2 is unavailable
+    const effectiveOwner = auth.currentUser?.uid || params.ownerUid;
+    if (preparedFile.size > MAX_FIRESTORE_FILE_BYTES) {
+      throw new Error(
+        `Files must be ${Math.round(MAX_FIRESTORE_FILE_BYTES / (1024 * 1024))} MB or smaller when cloud storage is unavailable.`
+      );
+    }
+
+    const uploaded = await uploadFileToFirestore({
+      file: preparedFile,
+      ownerUid: effectiveOwner,
+      folder: 'conversations',
+      conversationId: params.conversationId,
+      mimeType: effectiveMime,
+      onProgress: params.onProgress,
+      isCancelled: () => cancelled,
+    });
+
+    return {
+      url: uploaded.url,
+      name: params.file.name,
+      size: uploaded.size,
+      mimeType: uploaded.mimeType || effectiveMime,
+      storagePath: uploaded.storagePath,
+      kind,
+    };
+  })();
+
+  return {
+    promise,
+    cancel: () => {
+      cancelled = true;
+      cancelB2?.();
+    },
+  };
+}
+
+export async function deleteB2DocumentFile(url: string): Promise<boolean> {
+  if (!url || !url.startsWith('/api/storage/file/documents/')) {
+    return false;
+  }
+  const user = auth.currentUser;
+  if (!user) return false;
+  try {
+    const idToken = await user.getIdToken();
+    const resp = await fetch(url, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+    if (!resp.ok) return false;
+    const data = (await resp.json().catch(() => ({}))) as { ok?: boolean };
+    return Boolean(data.ok);
+  } catch {
+    return false;
+  }
 }
