@@ -79,6 +79,7 @@ import {
 } from '../../services/friends/friendService';
 import { formatConversationTime, playChimeSound } from '../../utils/validation';
 import { getCallLogPreview } from '../../utils/callLog';
+import { getSpecialMessagePreview } from '../../utils/specialMessages';
 import {
   getAllChatDrafts,
   subscribeChatDrafts,
@@ -249,7 +250,12 @@ export default function MainChatPage() {
               profile.uid,
               languageRef.current
             );
-            const preview = callPrev ? callPrev.text : c.lastMessageText || tRef.current('chat.receivedMsg');
+            const specialPrev = callPrev
+              ? null
+              : getSpecialMessagePreview(c.lastMessageText, languageRef.current);
+            const preview = callPrev
+              ? callPrev.text
+              : specialPrev || c.lastMessageText || tRef.current('chat.receivedMsg');
             const senderId = c.lastMessageSenderId;
 
             const notifyWithSender = (senderProfile?: UserPublicProfile | null) => {
@@ -1230,6 +1236,9 @@ export default function MainChatPage() {
                                     profile.uid,
                                     language
                                   );
+                                  const specialPrev = callPrev
+                                    ? null
+                                    : getSpecialMessagePreview(conv.lastMessageText, language);
                                   return (
                                     <p
                                       className={`text-xs truncate ${
@@ -1238,7 +1247,9 @@ export default function MainChatPage() {
                                           : 'text-[#6E6E68] dark:text-[#9A9A92]'
                                       }`}
                                     >
-                                      {callPrev ? callPrev.text : conv.lastMessageText || t('chat.openConversation')}
+                                      {callPrev
+                                        ? callPrev.text
+                                        : specialPrev || conv.lastMessageText || t('chat.openConversation')}
                                     </p>
                                   );
                                 })()}

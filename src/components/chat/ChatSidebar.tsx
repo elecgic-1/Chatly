@@ -22,6 +22,7 @@ import { ChatlyLogo } from '../common/ChatlyLogo';
 import { Avatar } from '../common/Avatar';
 import { formatConversationTime } from '../../utils/validation';
 import { getCallLogPreview } from '../../utils/callLog';
+import { getSpecialMessagePreview } from '../../utils/specialMessages';
 import { isStatusNoteActive } from '../../services/users/userService';
 import { canSeePresence } from '../../services/friends/friendService';
 import { useAuth } from '../../contexts/AuthContext';
@@ -234,7 +235,8 @@ export function ChatSidebar({
         if (!q || (matchedPinQuery && q === matchedPinQuery)) return true;
         const meta = getConversationMeta(conv);
         const callPrev = getCallLogPreview(conv.lastMessageText, conv.lastMessageType, currentUser.uid, language);
-        const preview = (callPrev ? callPrev.text : conv.lastMessageText || '').toLowerCase();
+        const specialPrev = callPrev ? null : getSpecialMessagePreview(conv.lastMessageText, language);
+        const preview = (callPrev ? callPrev.text : specialPrev || conv.lastMessageText || '').toLowerCase();
         return meta.title.toLowerCase().includes(q) || preview.includes(q);
       }
 
@@ -260,7 +262,8 @@ export function ChatSidebar({
       if (!q) return true;
       const meta = getConversationMeta(conv);
       const callPrev = getCallLogPreview(conv.lastMessageText, conv.lastMessageType, currentUser.uid, language);
-      const preview = (callPrev ? callPrev.text : conv.lastMessageText || '').toLowerCase();
+      const specialPrev = callPrev ? null : getSpecialMessagePreview(conv.lastMessageText, language);
+      const preview = (callPrev ? callPrev.text : specialPrev || conv.lastMessageText || '').toLowerCase();
       return meta.title.toLowerCase().includes(q) || preview.includes(q);
     });
 
@@ -734,6 +737,7 @@ export function ChatSidebar({
                           </p>
                         );
                       }
+                      const specialPrev = getSpecialMessagePreview(conv.lastMessageText, language);
                       return (
                         <p
                           className={`text-xs truncate ${
@@ -743,7 +747,7 @@ export function ChatSidebar({
                           }`}
                         >
                           {conv.lastMessageSenderId === currentUser.uid ? t('sidebar.youPrefix') : ''}
-                          {conv.lastMessageText || t('sidebar.startConversation')}
+                          {specialPrev || conv.lastMessageText || t('sidebar.startConversation')}
                         </p>
                       );
                     })()}

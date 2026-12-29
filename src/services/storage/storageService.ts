@@ -39,6 +39,108 @@ function markFirebaseStorageUnavailable() {
   }
 }
 
+let b2CapabilityPromise: Promise<boolean> | null = null;
+let b2RuntimeUnavailable = false;
+
+async function isB2BackendAvailable(): Promise<boolean> {
+  if (b2RuntimeUnavailable) return false;
+  if (!b2CapabilityPromise) {
+    b2CapabilityPromise = fetch('/api/system/capabilities', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { b2Configured?: boolean } | null) => Boolean(data?.b2Configured))
+      .catch(() => false);
+  }
+  return b2CapabilityPromise;
+}
+
+function uploadFileToB2(params: {
+  file: File;
+  folder: 'conversations' | 'avatars' | 'groups';
+  mimeType: string;
+  onProgress?: (percent: number) => void;
+}): { promise: Promise<{ url: string; storagePath: string; size: number; mimeType: string }>; cancel: () => void } {
+  let xhr: XMLHttpRequest | null = null;
+  let cancelled = false;
+
+  const promise = (async () => {
+    const user = auth.currentUser;
+    if (!user) {
+      throw new Error('Authentication required to upload files.');
+    }
+    const idToken = await user.getIdToken();
+    if (cancelled) {
+      throw new Error('Upload cancelled.');
+    }
+
+    return new Promise<{ url: string; storagePath: string; size: number; mimeType: string }>(
+      (resolve, reject) => {
+        xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/storage/upload', true);
+        xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
+        xhr.setRequestHeader('X-Upload-Folder', params.folder);
+        xhr.setRequestHeader('X-File-Name', encodeURIComponent(params.file.name || 'attachment'));
+        xhr.setRequestHeader('X-File-Type', params.mimeType || 'application/octet-stream');
+
+        xhr.upload.onprogress = (evt) => {
+          if (evt.lengthComputable && evt.total > 0) {
+            params.onProgress?.(Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
+          }
+        };
+
+        xhr.onload = () => {
+          if (xhr && xhr.status >= 200 && xhr.status < 300) {
+            try {
+              const json = JSON.parse(xhr.responseText) as {
+                url?: string;
+                storagePath?: string;
+                size?: number;
+                mimeType?: string;
+              };
+              if (!json.url) {
+                reject(new Error('Upload succeeded without a file URL.'));
+                return;
+              }
+              params.onProgress?.(100);
+              resolve({
+                url: json.url,
+                storagePath: json.storagePath || `b2:${params.folder}`,
+                size: typeof json.size === 'number' ? json.size : params.file.size,
+                mimeType: json.mimeType || params.mimeType,
+              });
+            } catch {
+              reject(new Error('Invalid upload response from server.'));
+            }
+            return;
+          }
+          if (xhr?.status === 503) {
+            b2RuntimeUnavailable = true;
+          }
+          let msg = `Upload failed (${xhr?.status || 0}).`;
+          try {
+            const errJson = JSON.parse(xhr?.responseText || '{}') as { message?: string };
+            if (errJson?.message) msg = errJson.message;
+          } catch {
+            // keep default message
+          }
+          reject(Object.assign(new Error(msg), { status: xhr?.status || 0 }));
+        };
+
+        xhr.onerror = () => reject(new Error('Network error while uploading file.'));
+        xhr.onabort = () => reject(new Error('Upload cancelled.'));
+        xhr.send(params.file);
+      }
+    );
+  })();
+
+  return {
+    promise,
+    cancel: () => {
+      cancelled = true;
+      xhr?.abort();
+    },
+  };
+}
+
 const EXTENSION_MIME_MAP: Record<string, string> = {
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
@@ -149,6 +251,7 @@ export function uploadChatAttachment(params: {
 }): UploadHandle {
   const { kind, mimeType } = validateAttachmentFile(params.file);
   let activeTask: UploadTask | null = null;
+  let cancelB2: (() => void) | null = null;
   let cancelled = false;
 
   const promise = (async (): Promise<MessageAttachment> => {
@@ -156,6 +259,39 @@ export function uploadChatAttachment(params: {
     const effectiveMime = kind === 'image' ? preparedFile.type || mimeType : mimeType;
     if (cancelled) {
       throw new Error('Upload cancelled.');
+    }
+
+    // 0. Prefer Backblaze B2 backend proxy when configured (free 10 GB, zero Firebase Storage cost)
+    if (await isB2BackendAvailable()) {
+      const b2Handle = uploadFileToB2({
+        file: preparedFile,
+        folder: 'conversations',
+        mimeType: effectiveMime,
+        onProgress: params.onProgress,
+      });
+      cancelB2 = b2Handle.cancel;
+      try {
+        const uploaded = await b2Handle.promise;
+        return {
+          url: uploaded.url,
+          name: params.file.name,
+          size: uploaded.size,
+          mimeType: uploaded.mimeType || effectiveMime,
+          storagePath: uploaded.storagePath,
+          kind,
+          ...(typeof params.durationSec === 'number' ? { durationSec: params.durationSec } : {}),
+        };
+      } catch (err) {
+        if (cancelled || (err as Error)?.message === 'Upload cancelled.') {
+          throw err;
+        }
+        const status = (err as { status?: number })?.status || 0;
+        if (status !== 503) {
+          throw err;
+        }
+      } finally {
+        cancelB2 = null;
+      }
     }
 
     const safeName = preparedFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -240,6 +376,7 @@ export function uploadChatAttachment(params: {
     promise,
     cancel: () => {
       cancelled = true;
+      cancelB2?.();
       activeTask?.cancel();
     },
   };
@@ -259,6 +396,21 @@ export async function uploadUserAvatar(
   }
   const compressed = await compressImageFile(file, maxDimension, 0.86);
   const effectiveMime = compressed.type || mimeType;
+
+  if (await isB2BackendAvailable()) {
+    try {
+      const uploaded = await uploadFileToB2({
+        file: compressed,
+        folder: 'avatars',
+        mimeType: effectiveMime,
+      }).promise;
+      return uploaded.url;
+    } catch (err) {
+      if ((err as { status?: number })?.status !== 503) {
+        throw err;
+      }
+    }
+  }
 
   if (!firebaseStorageUnavailable) {
     try {
@@ -297,6 +449,21 @@ export async function uploadGroupAvatar(
   }
   const compressed = await compressImageFile(file, maxDimension, 0.86);
   const effectiveMime = compressed.type || mimeType;
+
+  if (await isB2BackendAvailable()) {
+    try {
+      const uploaded = await uploadFileToB2({
+        file: compressed,
+        folder: 'groups',
+        mimeType: effectiveMime,
+      }).promise;
+      return uploaded.url;
+    } catch (err) {
+      if ((err as { status?: number })?.status !== 503) {
+        throw err;
+      }
+    }
+  }
 
   if (!firebaseStorageUnavailable) {
     try {

@@ -1,5 +1,11 @@
 import { useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { Search, Smile, Sparkles } from 'lucide-react';
+import {
+  STICKER_CATALOG,
+  STICKER_PACKS,
+  type StickerPackId,
+} from '../../utils/specialMessages';
+import { useLanguage } from '../../contexts/LanguageContext';
 
 interface EmojiEntry {
   char: string;
@@ -90,11 +96,20 @@ export const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥'
 
 interface EmojiPickerPopoverProps {
   onSelect: (emoji: string) => void;
+  onSelectSticker?: (stickerId: string) => void;
   onClose?: () => void;
 }
 
-export function EmojiPickerPopover({ onSelect, onClose }: EmojiPickerPopoverProps) {
+export function EmojiPickerPopover({
+  onSelect,
+  onSelectSticker,
+  onClose,
+}: EmojiPickerPopoverProps) {
+  const { language, t } = useLanguage();
+  const isVi = language === 'vi';
+  const [mode, setMode] = useState<'emoji' | 'sticker'>('emoji');
   const [activeTab, setActiveTab] = useState<EmojiEntry['group']>('Popular');
+  const [activePack, setActivePack] = useState<StickerPackId>('greetings');
   const [filter, setFilter] = useState('');
 
   const visibleEmojis = useMemo(() => {
@@ -107,57 +122,160 @@ export function EmojiPickerPopover({ onSelect, onClose }: EmojiPickerPopoverProp
     return EMOJI_CATALOG.filter((entry) => entry.group === activeTab);
   }, [activeTab, filter]);
 
+  const visibleStickers = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (q) {
+      return STICKER_CATALOG.filter(
+        (s) =>
+          s.labelEn.toLowerCase().includes(q) ||
+          s.labelVi.toLowerCase().includes(q) ||
+          s.emoji === q
+      );
+    }
+    return STICKER_CATALOG.filter((s) => s.pack === activePack);
+  }, [activePack, filter]);
+
   return (
-    <div className="w-[min(18rem,calc(100vw-2.5rem))] rounded-2xl border border-[#E4E4E0] dark:border-[#2C2C28] bg-[#FFFFFF] dark:bg-[#181816] shadow-xl p-3 z-40 animate-chatly-in">
+    <div className="w-[min(19.5rem,calc(100vw-2.5rem))] rounded-2xl border border-[#E4E4E0] dark:border-[#2C2C28] bg-[#FFFFFF] dark:bg-[#181816] shadow-xl p-3 z-40 animate-chatly-in">
+      {onSelectSticker && (
+        <div className="flex items-center gap-1 p-0.5 rounded-xl bg-[#F4F4F0] dark:bg-[#0F0F0E] mb-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              setMode('emoji');
+              setFilter('');
+            }}
+            className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              mode === 'emoji'
+                ? 'bg-[#FFFFFF] dark:bg-[#1E1E1B] text-[#141413] dark:text-[#F5F4F0] shadow-xs'
+                : 'text-[#6E6E68] dark:text-[#9A9A92] hover:text-[#141413] dark:hover:text-[#F5F4F0]'
+            }`}
+          >
+            <Smile className="w-3.5 h-3.5" />
+            <span>Emoji</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('sticker');
+              setFilter('');
+            }}
+            className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              mode === 'sticker'
+                ? 'bg-[#FFFFFF] dark:bg-[#1E1E1B] text-[#2563EB] dark:text-[#60A5FA] shadow-xs'
+                : 'text-[#6E6E68] dark:text-[#9A9A92] hover:text-[#141413] dark:hover:text-[#F5F4F0]'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>{t('sticker.tab')}</span>
+          </button>
+        </div>
+      )}
+
       <div className="relative mb-2.5">
         <Search className="w-3.5 h-3.5 text-[#9A9A92] absolute left-2.5 top-1/2 -translate-y-1/2" />
         <input
           type="text"
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
-          placeholder="Search emojis (e.g. heart, fire)..."
+          placeholder={
+            mode === 'sticker' ? t('sticker.searchPlaceholder') : t('sticker.emojiSearchPlaceholder')
+          }
           className="w-full rounded-lg border border-[#E4E4E0] dark:border-[#2C2C28] bg-[#F7F7F5] dark:bg-[#0C0C0B] pl-8 pr-2.5 py-1.5 text-xs text-[#141413] dark:text-[#F5F4F0] placeholder:text-[#9A9A92] focus:outline-none focus:border-[#2563EB] dark:focus:border-[#60A5FA]"
         />
       </div>
 
-      {!filter.trim() && (
-        <div className="flex items-center gap-1 mb-2 border-b border-[#E4E4E0] dark:border-[#282825] pb-1.5 overflow-x-auto">
-          {GROUPS.map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              onClick={() => setActiveTab(tab)}
-              className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === tab
-                  ? 'bg-[#2563EB]/12 text-[#2563EB] dark:text-[#60A5FA]'
-                  : 'text-[#6E6E68] dark:text-[#9A9A92] hover:text-[#141413] dark:hover:text-[#F5F4F0]'
-              }`}
-            >
-              {tab}
-            </button>
-          ))}
-        </div>
-      )}
+      {mode === 'sticker' && onSelectSticker ? (
+        <>
+          {!filter.trim() && (
+            <div className="flex items-center gap-1 mb-2 border-b border-[#E4E4E0] dark:border-[#282825] pb-1.5 overflow-x-auto">
+              {STICKER_PACKS.map((pack) => (
+                <button
+                  key={pack.id}
+                  type="button"
+                  onClick={() => setActivePack(pack.id)}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activePack === pack.id
+                      ? 'bg-[#2563EB]/12 text-[#2563EB] dark:text-[#60A5FA]'
+                      : 'text-[#6E6E68] dark:text-[#9A9A92] hover:text-[#141413] dark:hover:text-[#F5F4F0]'
+                  }`}
+                >
+                  <span>{pack.icon}</span>
+                  <span>{isVi ? pack.labelVi : pack.labelEn}</span>
+                </button>
+              ))}
+            </div>
+          )}
 
-      {visibleEmojis.length === 0 ? (
-        <p className="py-6 text-center text-xs text-[#9A9A92]">No matching emojis.</p>
+          {visibleStickers.length === 0 ? (
+            <p className="py-6 text-center text-xs text-[#9A9A92]">{t('sticker.empty')}</p>
+          ) : (
+            <div className="grid grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-0.5">
+              {visibleStickers.map((sticker) => (
+                <button
+                  key={sticker.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectSticker(sticker.id);
+                    onClose?.();
+                  }}
+                  className={`group/stk rounded-2xl border bg-gradient-to-br ${sticker.bgClass} ${sticker.borderClass} px-2.5 py-2.5 flex flex-col items-center justify-center gap-1 transition-transform hover:scale-[1.03] active:scale-95 cursor-pointer shadow-xs`}
+                >
+                  <span className="text-3xl leading-none drop-shadow-xs transition-transform group-hover/stk:scale-110">
+                    {sticker.emoji}
+                  </span>
+                  <span
+                    className={`text-[11px] font-bold tracking-tight text-center leading-tight ${sticker.textClass}`}
+                  >
+                    {isVi ? sticker.labelVi : sticker.labelEn}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </>
       ) : (
-        <div className="grid grid-cols-6 gap-1 max-h-44 overflow-y-auto">
-          {visibleEmojis.map((entry, idx) => (
-            <button
-              key={`${entry.char}-${idx}`}
-              type="button"
-              title={entry.keywords.split(' ')[0]}
-              onClick={() => {
-                onSelect(entry.char);
-                onClose?.();
-              }}
-              className="h-9 rounded-lg hover:bg-[#EFEFEC] dark:hover:bg-[#232320] flex items-center justify-center text-lg transition-transform active:scale-95 cursor-pointer"
-            >
-              {entry.char}
-            </button>
-          ))}
-        </div>
+        <>
+          {!filter.trim() && (
+            <div className="flex items-center gap-1 mb-2 border-b border-[#E4E4E0] dark:border-[#282825] pb-1.5 overflow-x-auto">
+              {GROUPS.map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setActiveTab(tab)}
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === tab
+                      ? 'bg-[#2563EB]/12 text-[#2563EB] dark:text-[#60A5FA]'
+                      : 'text-[#6E6E68] dark:text-[#9A9A92] hover:text-[#141413] dark:hover:text-[#F5F4F0]'
+                  }`}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {visibleEmojis.length === 0 ? (
+            <p className="py-6 text-center text-xs text-[#9A9A92]">No matching emojis.</p>
+          ) : (
+            <div className="grid grid-cols-6 gap-1 max-h-44 overflow-y-auto">
+              {visibleEmojis.map((entry, idx) => (
+                <button
+                  key={`${entry.char}-${idx}`}
+                  type="button"
+                  title={entry.keywords.split(' ')[0]}
+                  onClick={() => {
+                    onSelect(entry.char);
+                    onClose?.();
+                  }}
+                  className="h-9 rounded-lg hover:bg-[#EFEFEC] dark:hover:bg-[#232320] flex items-center justify-center text-lg transition-transform active:scale-95 cursor-pointer"
+                >
+                  {entry.char}
+                </button>
+              ))}
+            </div>
+          )}
+        </>
       )}
     </div>
   );

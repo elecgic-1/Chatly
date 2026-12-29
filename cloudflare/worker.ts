@@ -40,6 +40,10 @@ export interface Env {
   FIREBASE_WEB_API_KEY?: string;
   FIREBASE_DATABASE_ID?: string;
   FIREBASE_SERVICE_ACCOUNT_JSON?: string;
+  B2_KEY_ID?: string;
+  B2_APPLICATION_KEY?: string;
+  B2_BUCKET_NAME?: string;
+  B2_BUCKET_ID?: string;
 }
 
 interface DirectoryEntry {
@@ -1126,6 +1130,185 @@ function getBundledDesktopFallback() {
   };
 }
 
+const SAFE_STORAGE_FOLDERS = new Set(['conversations', 'avatars', 'groups']);
+const STORAGE_MIME_TO_EXT: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'video/mp4': '.mp4',
+  'video/webm': '.webm',
+  'video/quicktime': '.mov',
+  'application/pdf': '.pdf',
+  'application/msword': '.doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/vnd.ms-excel': '.xls',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+  'application/vnd.ms-powerpoint': '.ppt',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+  'text/plain': '.txt',
+  'text/csv': '.csv',
+  'text/markdown': '.md',
+  'application/json': '.json',
+  'application/zip': '.zip',
+  'application/x-zip-compressed': '.zip',
+  'application/vnd.rar': '.rar',
+  'application/x-rar-compressed': '.rar',
+  'application/x-7z-compressed': '.7z',
+  'audio/webm': '.weba',
+  'audio/ogg': '.ogg',
+  'audio/mp4': '.m4a',
+  'audio/x-m4a': '.m4a',
+  'audio/mpeg': '.mp3',
+  'audio/wav': '.wav',
+};
+const STORAGE_EXT_TO_MIME: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.zip': 'application/zip',
+  '.rar': 'application/vnd.rar',
+  '.7z': 'application/x-7z-compressed',
+  '.weba': 'audio/webm',
+  '.ogg': 'audio/ogg',
+  '.m4a': 'audio/mp4',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+};
+const SAFE_STORAGE_TEXT_EXTS = new Set([
+  '.txt', '.text', '.log', '.md', '.markdown', '.csv', '.tsv', '.json', '.jsonl', '.json5',
+  '.py', '.pyw', '.pyi', '.ipynb', '.c', '.h', '.cpp', '.cc', '.cxx', '.hpp', '.hh', '.hxx',
+  '.cs', '.java', '.kt', '.kts', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx',
+  '.html', '.htm', '.css', '.scss', '.sass', '.less', '.xml', '.svg', '.yaml', '.yml', '.toml',
+  '.ini', '.cfg', '.conf', '.env', '.properties', '.sh', '.bash', '.zsh', '.fish', '.bat',
+  '.cmd', '.ps1', '.sql', '.php', '.rb', '.rs', '.go', '.swift', '.dart', '.lua', '.r',
+  '.scala', '.vue', '.svelte', '.astro', '.dockerfile', '.makefile', '.cmake', '.gradle',
+  '.asm', '.s', '.pl', '.pm', '.ex', '.exs', '.erl', '.hs', '.clj', '.tex', '.diff', '.patch',
+  '.gitignore', '.gitattributes', '.editorconfig', '.npmrc', '.prisma', '.graphql', '.gql', '.proto',
+]);
+
+interface B2AuthCache {
+  keyId: string;
+  accountId: string;
+  authorizationToken: string;
+  apiUrl: string;
+  downloadUrl: string;
+  bucketId: string;
+  bucketName: string;
+  expiresAt: number;
+}
+
+let cachedB2Auth: B2AuthCache | null = null;
+
+function isB2Configured(env: Env): boolean {
+  return Boolean(env.B2_KEY_ID?.trim() && env.B2_APPLICATION_KEY?.trim());
+}
+
+async function getB2Auth(env: Env, forceRefresh = false): Promise<B2AuthCache> {
+  const keyId = env.B2_KEY_ID?.trim() || '';
+  const appKey = env.B2_APPLICATION_KEY?.trim() || '';
+  if (!keyId || !appKey) {
+    throw new Error('Backblaze B2 credentials are not configured.');
+  }
+  if (
+    !forceRefresh &&
+    cachedB2Auth &&
+    cachedB2Auth.keyId === keyId &&
+    cachedB2Auth.expiresAt > Date.now()
+  ) {
+    return cachedB2Auth;
+  }
+
+  const basic = btoa(`${keyId}:${appKey}`);
+  const resp = await fetch('https://api.backblazeb2.com/b2api/v3/b2_authorize_account', {
+    method: 'GET',
+    headers: { Authorization: `Basic ${basic}` },
+  });
+  if (!resp.ok) {
+    throw new Error(`Backblaze B2 authorization failed (${resp.status}).`);
+  }
+  const data = (await resp.json()) as {
+    accountId?: string;
+    authorizationToken?: string;
+    apiInfo?: {
+      storageApi?: {
+        apiUrl?: string;
+        downloadUrl?: string;
+        bucketId?: string | null;
+        bucketName?: string | null;
+      };
+    };
+  };
+  const storageApi = data.apiInfo?.storageApi;
+  if (!data.authorizationToken || !storageApi?.apiUrl || !storageApi?.downloadUrl || !data.accountId) {
+    throw new Error('Invalid Backblaze B2 authorization response.');
+  }
+
+  let bucketId = (env.B2_BUCKET_ID || storageApi.bucketId || '').trim();
+  let bucketName = (env.B2_BUCKET_NAME || storageApi.bucketName || '').trim();
+
+  if (!bucketId || !bucketName) {
+    const listResp = await fetch(`${storageApi.apiUrl}/b2api/v3/b2_list_buckets`, {
+      method: 'POST',
+      headers: {
+        Authorization: data.authorizationToken,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        accountId: data.accountId,
+        ...(bucketName ? { bucketName } : {}),
+        ...(bucketId ? { bucketId } : {}),
+      }),
+    });
+    if (listResp.ok) {
+      const listJson = (await listResp.json()) as {
+        buckets?: Array<{ bucketId?: string; bucketName?: string }>;
+      };
+      const matched =
+        (bucketName
+          ? listJson.buckets?.find((b) => b.bucketName === bucketName)
+          : undefined) || listJson.buckets?.[0];
+      if (matched?.bucketId && !bucketId) bucketId = matched.bucketId;
+      if (matched?.bucketName && !bucketName) bucketName = matched.bucketName;
+    }
+  }
+
+  if (!bucketId || !bucketName) {
+    throw new Error('Backblaze B2 bucket could not be resolved. Set B2_BUCKET_NAME (and optional B2_BUCKET_ID).');
+  }
+
+  cachedB2Auth = {
+    keyId,
+    accountId: data.accountId,
+    authorizationToken: data.authorizationToken,
+    apiUrl: storageApi.apiUrl,
+    downloadUrl: storageApi.downloadUrl,
+    bucketId,
+    bucketName,
+    expiresAt: Date.now() + 20 * 60 * 60 * 1000,
+  };
+  return cachedB2Auth;
+}
+
+function encodeB2FileName(key: string): string {
+  return key
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+}
+
 async function handleApi(request: Request, url: URL, env: Env): Promise<Response> {
   const path = url.pathname;
   const method = request.method.toUpperCase();
@@ -1207,10 +1390,267 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
       serviceAccountConfigured: hasServiceAccount,
       serviceAccountMatchesProject,
       turnConfigured: hasTurn,
+      b2Configured: isB2Configured(env),
       firebaseProjectId: projectId || null,
       runtime: 'cloudflare',
       ...(adminProbe ? { adminProbe } : {}),
     });
+  }
+
+  // POST /api/storage/upload — Authenticated streaming upload to Backblaze B2
+  if (method === 'POST' && path === '/api/storage/upload') {
+    if (!isB2Configured(env)) {
+      return jsonResponse(
+        { errorCode: 'B2_NOT_CONFIGURED', message: 'Backblaze B2 storage is not configured.' },
+        503
+      );
+    }
+    const user = await verifyBearerToken(request, env);
+    if (!user) {
+      return jsonResponse({ message: 'Authentication required to upload files.' }, 401);
+    }
+    if (!(await checkRateLimit(env, `b2_up:${user.uid}`, 60, 10 * 60 * 1000))) {
+      return jsonResponse({ message: 'Too many uploads. Please wait a moment.' }, 429);
+    }
+
+    const folderRaw = (request.headers.get('x-upload-folder') || 'conversations').trim();
+    const folder = SAFE_STORAGE_FOLDERS.has(folderRaw) ? folderRaw : 'conversations';
+    const rawNameHeader = request.headers.get('x-file-name') || 'attachment';
+    let originalName = 'attachment';
+    try {
+      originalName = decodeURIComponent(rawNameHeader);
+    } catch {
+      originalName = rawNameHeader;
+    }
+
+    const mimeRaw = (request.headers.get('x-file-type') || 'application/octet-stream')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    const contentLength = Number(request.headers.get('content-length') || '0');
+    if (!Number.isFinite(contentLength) || contentLength <= 0) {
+      return jsonResponse({ message: 'Uploaded file is empty or missing Content-Length.' }, 400);
+    }
+
+    const isImage = mimeRaw.startsWith('image/');
+    const isVideo = mimeRaw.startsWith('video/');
+    const isAudio = mimeRaw.startsWith('audio/');
+    const maxBytes = isVideo
+      ? 50 * 1024 * 1024
+      : isAudio
+        ? 15 * 1024 * 1024
+        : isImage
+          ? 10 * 1024 * 1024
+          : 20 * 1024 * 1024;
+    if (contentLength > maxBytes) {
+      return jsonResponse(
+        {
+          message: isVideo
+            ? 'Videos must be 50 MB or smaller.'
+            : isAudio
+              ? 'Voice messages must be 15 MB or smaller.'
+              : isImage
+                ? 'Images must be 10 MB or smaller.'
+                : 'Files must be 20 MB or smaller.',
+        },
+        413
+      );
+    }
+
+    const baseName = originalName.split(/[\\/]/).pop() || 'file';
+    const dotIdx = baseName.lastIndexOf('.');
+    const rawExt = dotIdx > 0 ? baseName.slice(dotIdx).toLowerCase().replace(/[^a-z0-9.]/g, '') : '';
+    const rawStem = (dotIdx > 0 ? baseName.slice(0, dotIdx) : baseName)
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .replace(/\.{2,}/g, '_')
+      .replace(/^[._-]+/, '');
+    const knownExt = Boolean(STORAGE_EXT_TO_MIME[rawExt]) || SAFE_STORAGE_TEXT_EXTS.has(rawExt);
+    const safeExt = (knownExt ? rawExt : '') || STORAGE_MIME_TO_EXT[mimeRaw] || '';
+    if (!safeExt) {
+      return jsonResponse({ message: `Unsupported file type (${mimeRaw}).` }, 400);
+    }
+    const sanitizedBase = `${(rawStem || 'file').slice(0, 64)}${safeExt}`;
+    const storedFileName = `${Date.now()}_${randomHex(4)}_${sanitizedBase}`;
+    const ownerFolder = user.uid.replace(/[^a-zA-Z0-9_-]/g, '');
+    const objectKey = `${folder}/${ownerFolder}/${storedFileName}`;
+
+    // Store potentially active web formats safely as octet-stream / text/plain inside B2
+    const safeUploadMime =
+      mimeRaw === 'text/html' || mimeRaw === 'image/svg+xml'
+        ? 'application/octet-stream'
+        : mimeRaw || 'application/octet-stream';
+
+    try {
+      let b2Auth = await getB2Auth(env);
+      let getUpResp = await fetch(`${b2Auth.apiUrl}/b2api/v3/b2_get_upload_url`, {
+        method: 'POST',
+        headers: {
+          Authorization: b2Auth.authorizationToken,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ bucketId: b2Auth.bucketId }),
+      });
+      if (getUpResp.status === 401) {
+        b2Auth = await getB2Auth(env, true);
+        getUpResp = await fetch(`${b2Auth.apiUrl}/b2api/v3/b2_get_upload_url`, {
+          method: 'POST',
+          headers: {
+            Authorization: b2Auth.authorizationToken,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ bucketId: b2Auth.bucketId }),
+        });
+      }
+      if (!getUpResp.ok) {
+        return jsonResponse({ message: `Backblaze B2 upload slot error (${getUpResp.status}).` }, 502);
+      }
+      const uploadSlot = (await getUpResp.json()) as {
+        uploadUrl?: string;
+        authorizationToken?: string;
+      };
+      if (!uploadSlot.uploadUrl || !uploadSlot.authorizationToken) {
+        return jsonResponse({ message: 'Backblaze B2 returned an invalid upload URL.' }, 502);
+      }
+
+      // Compute real SHA-1 for files <= 8 MB; stream larger files directly to stay inside Worker RAM cap
+      let bodyPayload: BodyInit;
+      let sha1Header = 'do_not_verify';
+      let actualSize = contentLength;
+      if (contentLength <= 8 * 1024 * 1024) {
+        const buf = await request.arrayBuffer();
+        if (buf.byteLength === 0) {
+          return jsonResponse({ message: 'Uploaded file is empty.' }, 400);
+        }
+        if (buf.byteLength > maxBytes) {
+          return jsonResponse({ message: 'Uploaded file exceeds size limit.' }, 413);
+        }
+        const digest = await crypto.subtle.digest('SHA-1', buf);
+        sha1Header = bytesToHex(new Uint8Array(digest));
+        actualSize = buf.byteLength;
+        bodyPayload = buf;
+      } else {
+        if (!request.body) {
+          return jsonResponse({ message: 'Missing request body stream.' }, 400);
+        }
+        bodyPayload = request.body;
+      }
+
+      const putResp = await fetch(uploadSlot.uploadUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: uploadSlot.authorizationToken,
+          'X-Bz-File-Name': encodeB2FileName(objectKey),
+          'Content-Type': safeUploadMime,
+          'Content-Length': String(actualSize),
+          'X-Bz-Content-Sha1': sha1Header,
+        },
+        body: bodyPayload,
+      });
+      if (!putResp.ok) {
+        return jsonResponse({ message: `Backblaze B2 upload failed (${putResp.status}).` }, 502);
+      }
+
+      const publicUrl = `/api/storage/file/${folder}/${encodeURIComponent(ownerFolder)}/${encodeURIComponent(storedFileName)}`;
+      return jsonResponse({
+        url: publicUrl,
+        storagePath: `b2:${objectKey}`,
+        size: actualSize,
+        mimeType: mimeRaw,
+      });
+    } catch {
+      return jsonResponse({ message: 'Failed to upload file to Backblaze B2.' }, 502);
+    }
+  }
+
+  // GET /api/storage/file/:folder/:ownerUid/:fileName — Stream file from private B2 bucket safely
+  if ((method === 'GET' || method === 'HEAD') && path.startsWith('/api/storage/file/')) {
+    if (!isB2Configured(env)) {
+      return jsonResponse({ message: 'Backblaze B2 storage is not configured.' }, 503);
+    }
+    const parts = path.slice('/api/storage/file/'.length).split('/');
+    if (parts.length !== 3) {
+      return jsonResponse({ message: 'Invalid file request.' }, 400);
+    }
+    let folder = '';
+    let ownerUid = '';
+    let fileName = '';
+    try {
+      folder = decodeURIComponent(parts[0] || '');
+      ownerUid = decodeURIComponent(parts[1] || '');
+      fileName = decodeURIComponent(parts[2] || '');
+    } catch {
+      return jsonResponse({ message: 'Invalid file path.' }, 400);
+    }
+    if (
+      !SAFE_STORAGE_FOLDERS.has(folder) ||
+      !/^[a-zA-Z0-9_-]{1,128}$/.test(ownerUid) ||
+      !/^[a-zA-Z0-9._-]{1,160}$/.test(fileName) ||
+      fileName.includes('..')
+    ) {
+      return jsonResponse({ message: 'Invalid file path.' }, 400);
+    }
+
+    const objectKey = `${folder}/${ownerUid}/${fileName}`;
+    const rangeHeader = request.headers.get('Range');
+
+    try {
+      let b2Auth = await getB2Auth(env);
+      const buildFetchHeaders = (token: string): Record<string, string> => {
+        const h: Record<string, string> = { Authorization: token };
+        if (rangeHeader) h.Range = rangeHeader;
+        return h;
+      };
+      let b2Resp = await fetch(
+        `${b2Auth.downloadUrl}/file/${encodeURIComponent(b2Auth.bucketName)}/${encodeB2FileName(objectKey)}`,
+        { method, headers: buildFetchHeaders(b2Auth.authorizationToken) }
+      );
+      if (b2Resp.status === 401) {
+        b2Auth = await getB2Auth(env, true);
+        b2Resp = await fetch(
+          `${b2Auth.downloadUrl}/file/${encodeURIComponent(b2Auth.bucketName)}/${encodeB2FileName(objectKey)}`,
+          { method, headers: buildFetchHeaders(b2Auth.authorizationToken) }
+        );
+      }
+      if (b2Resp.status === 404) {
+        return jsonResponse({ message: 'File not found.' }, 404);
+      }
+      if (!b2Resp.ok && b2Resp.status !== 206) {
+        return jsonResponse({ message: `Storage fetch failed (${b2Resp.status}).` }, 502);
+      }
+
+      const dotIdx = fileName.lastIndexOf('.');
+      const ext = dotIdx > 0 ? fileName.slice(dotIdx).toLowerCase() : '';
+      const matchedMime =
+        STORAGE_EXT_TO_MIME[ext] ||
+        (SAFE_STORAGE_TEXT_EXTS.has(ext) ? 'text/plain; charset=utf-8' : 'application/octet-stream');
+      const isInlineSafe =
+        (matchedMime.startsWith('image/') && matchedMime !== 'image/svg+xml') ||
+        matchedMime.startsWith('video/') ||
+        matchedMime.startsWith('audio/') ||
+        matchedMime === 'application/pdf';
+
+      const respHeaders = new Headers();
+      respHeaders.set('X-Content-Type-Options', 'nosniff');
+      respHeaders.set('Cache-Control', 'public, max-age=31536000, immutable');
+      respHeaders.set('Content-Type', matchedMime);
+      const len = b2Resp.headers.get('content-length');
+      if (len) respHeaders.set('Content-Length', len);
+      const acceptRanges = b2Resp.headers.get('accept-ranges');
+      if (acceptRanges) respHeaders.set('Accept-Ranges', acceptRanges);
+      const contentRange = b2Resp.headers.get('content-range');
+      if (contentRange) respHeaders.set('Content-Range', contentRange);
+      if (!isInlineSafe) {
+        const displayName = fileName.replace(/^\d+_[a-f0-9]+_/, '').replace(/["\\]/g, '_');
+        respHeaders.set('Content-Disposition', `attachment; filename="${displayName}"`);
+      }
+
+      return new Response(method === 'HEAD' ? null : b2Resp.body, {
+        status: b2Resp.status,
+        headers: respHeaders,
+      });
+    } catch {
+      return jsonResponse({ message: 'Failed to retrieve file from Backblaze B2.' }, 502);
+    }
   }
 
   // POST /api/auth/check-availability

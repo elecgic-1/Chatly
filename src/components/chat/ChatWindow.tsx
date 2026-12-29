@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router-dom';
 import {
   Phone,
   Video,
@@ -42,6 +43,11 @@ import {
   Timer,
   Scissors,
   Eye,
+  BellRing,
+  BellOff,
+  Contact,
+  MessageSquare,
+  User,
 } from 'lucide-react';
 import { getCallLogDisplay, parseCallLog } from '../../utils/callLog';
 import { Avatar } from '../common/Avatar';
@@ -58,16 +64,36 @@ import { FormattedMessageContent } from './FormattedMessageContent';
 import { EditHistoryModal } from './EditHistoryModal';
 import { MessageInfoModal } from './MessageInfoModal';
 import { ScheduleMessageModal } from './ScheduleMessageModal';
+import { ShareContactModal } from './ShareContactModal';
+import { CreateReminderModal } from './CreateReminderModal';
 import {
   ScreenCaptureCropModal,
   type ScreenCapturePayload,
 } from './ScreenCaptureCropModal';
 import {
+  encodeContactCard,
+  encodeReminder,
+  encodeSticker,
+  formatReminderCountdown,
+  getSpecialMessagePreview,
+  hasReminderFiredLocal,
+  isReminderMutedLocal,
+  isSpecialMessageContent,
+  markReminderFiredLocal,
+  parseContactCard,
+  parseReminder,
+  parseSticker,
+  toggleReminderMutedLocal,
+  type ReminderRepeat,
+} from '../../utils/specialMessages';
+import {
   formatDateDivider,
   formatLastSeen,
   formatMessageTime,
   getChatTheme,
+  playChimeSound,
 } from '../../utils/validation';
+import { triggerDesktopAlert } from '../../services/notifications/notificationService';
 import {
   CODE_TEXT_ACCEPT_EXTENSIONS,
   isPreviewableTextFile,
@@ -89,6 +115,7 @@ import {
   voteInPoll,
 } from '../../services/messages/messageService';
 import {
+  getOrCreateDirectConversation,
   leaveGroup,
   pinConversationMessage,
   unpinConversationMessage,
@@ -204,9 +231,10 @@ export function ChatWindow({
   initialDroppedFiles,
   onConsumedDroppedFiles,
 }: ChatWindowProps) {
+  const navigate = useNavigate();
   const { showToast } = useToast();
   const { t, language } = useLanguage();
-  const { friendIds, friendRequests } = useAuth();
+  const { friendIds, friendRequests, friends } = useAuth();
   const [friendActionBusy, setFriendActionBusy] = useState(false);
   const [confirmLeaveOpen, setConfirmLeaveOpen] = useState(false);
   const [ownerLeaveModalOpen, setOwnerLeaveModalOpen] = useState(false);
@@ -238,6 +266,10 @@ export function ChatWindow({
     tab: 'reactions' | 'seen';
   } | null>(null);
   const [showScheduleModal, setShowScheduleModal] = useState(false);
+  const [showContactModal, setShowContactModal] = useState(false);
+  const [showReminderModal, setShowReminderModal] = useState(false);
+  const [reminderMuteTick, setReminderMuteTick] = useState(0);
+  const [openingContactUid, setOpeningContactUid] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [capturedScreen, setCapturedScreen] = useState<ScreenCapturePayload | null>(null);
   const [capturingScreen, setCapturingScreen] = useState(false);
@@ -535,6 +567,42 @@ export function ChatWindow({
     return () => window.clearInterval(timer);
   }, []);
 
+  // Local reminder alert dispatcher (no backend cron required)
+  useEffect(() => {
+    const checkReminders = () => {
+      const now = Date.now();
+      for (const m of messages) {
+        if (m.unsent || m.deletedFor?.includes(currentUser.uid)) continue;
+        const rem = parseReminder(m.content);
+        if (!rem) continue;
+        if (isReminderMutedLocal(rem.id)) continue;
+        const info = formatReminderCountdown(rem.dueAt, rem.repeat, language, now);
+        const diffMs = info.effectiveDueAt - now;
+        if (diffMs <= 30_000 && diffMs >= -5 * 60_000) {
+          const fireKey = `${rem.id}:${info.effectiveDueAt}`;
+          if (hasReminderFiredLocal(fireKey)) continue;
+          markReminderFiredLocal(fireKey);
+          const alertTitle = t('reminder.alertTitle');
+          const alertBody = rem.note ? `${rem.title} — ${rem.note}` : rem.title;
+          playChimeSound('message');
+          showToast(alertTitle, 'info', alertBody, {
+            onClick: () => scrollToMessage(m.id),
+          });
+          if (document.hidden || !document.hasFocus()) {
+            triggerDesktopAlert(alertTitle, alertBody, {
+              tag: `rem-${rem.id}`,
+              force: true,
+              routePath: `/chat/${conversation.id}`,
+            });
+          }
+        }
+      }
+    };
+    checkReminders();
+    const timer = window.setInterval(checkReminders, 15_000);
+    return () => window.clearInterval(timer);
+  }, [messages, currentUser.uid, language, conversation.id, showToast, t, reminderMuteTick]);
+
   const nonDeletedMessages = useMemo(
     () =>
       messages.filter((m) => {
@@ -560,11 +628,13 @@ export function ChatWindow({
     if (!q) return [];
     return nonDeletedMessages.filter((m) => {
       if (m.unsent) return false;
-      const textMatch = m.content.toLowerCase().includes(q);
+      const specialPrev = getSpecialMessagePreview(m.content, language);
+      const searchable = specialPrev || m.content;
+      const textMatch = searchable.toLowerCase().includes(q);
       const fileMatch = m.attachments?.some((a) => a.name.toLowerCase().includes(q));
       return textMatch || fileMatch;
     });
-  }, [nonDeletedMessages, searchTerm]);
+  }, [nonDeletedMessages, searchTerm, language]);
 
   useEffect(() => {
     setSearchMatchIdx(searchMatches.length > 0 ? searchMatches.length - 1 : 0);
@@ -824,6 +894,87 @@ export function ChatWindow({
       });
     } catch (err: unknown) {
       showToast(t('cw.failedToSend'), 'error', (err as Error).message);
+    }
+  };
+
+  const handleSendSticker = async (stickerId: string) => {
+    if (isBlocked || isMessageRestricted || sending) return;
+    setShowEmojiPicker(false);
+    isNearBottomRef.current = true;
+    try {
+      await sendMessage({
+        conversationId: conversation.id,
+        senderId: currentUser.uid,
+        senderName: currentUser.displayName,
+        participants: conversation.participants,
+        content: encodeSticker(stickerId),
+        type: 'text',
+        replyTo: replyTo || undefined,
+        conversationTitle: isGroup ? conversation.groupName : undefined,
+        disappearingDurationSec: conversation.disappearingDurationSec,
+      });
+      setReplyTo(null);
+    } catch (err: unknown) {
+      showToast(t('cw.failedToSend'), 'error', (err as Error).message);
+    }
+  };
+
+  const handleSendContactCard = async (contact: {
+    uid: string;
+    displayName: string;
+    username: string;
+    avatar?: string;
+  }) => {
+    if (isBlocked || isMessageRestricted) return;
+    isNearBottomRef.current = true;
+    await sendMessage({
+      conversationId: conversation.id,
+      senderId: currentUser.uid,
+      senderName: currentUser.displayName,
+      participants: conversation.participants,
+      content: encodeContactCard(contact),
+      type: 'text',
+      replyTo: replyTo || undefined,
+      conversationTitle: isGroup ? conversation.groupName : undefined,
+      disappearingDurationSec: conversation.disappearingDurationSec,
+    });
+    setReplyTo(null);
+  };
+
+  const handleCreateReminder = async (data: {
+    title: string;
+    dueAt: number;
+    note?: string;
+    repeat: ReminderRepeat;
+  }) => {
+    if (isBlocked || isMessageRestricted) return;
+    isNearBottomRef.current = true;
+    await sendMessage({
+      conversationId: conversation.id,
+      senderId: currentUser.uid,
+      senderName: currentUser.displayName,
+      participants: conversation.participants,
+      content: encodeReminder({
+        ...data,
+        creatorId: currentUser.uid,
+      }),
+      type: 'text',
+      conversationTitle: isGroup ? conversation.groupName : undefined,
+      disappearingDurationSec: conversation.disappearingDurationSec,
+    });
+    showToast(t('reminder.createdToast'), 'success');
+  };
+
+  const handleMessageContact = async (targetUid: string) => {
+    if (targetUid === currentUser.uid || openingContactUid) return;
+    setOpeningContactUid(targetUid);
+    try {
+      const convId = await getOrCreateDirectConversation(currentUser.uid, targetUid);
+      navigate(`/chat/${convId}`);
+    } catch (err: unknown) {
+      showToast(t('chat.couldNotOpen'), 'error', (err as Error).message);
+    } finally {
+      setOpeningContactUid(null);
     }
   };
 
@@ -1188,7 +1339,9 @@ export function ChatWindow({
           >
             <Pin className={`w-3.5 h-3.5 shrink-0 ${theme.accentText}`} />
             <p className="text-xs text-[#141413] dark:text-[#E5E4DE] truncate">
-              <span className="font-semibold">{t('chat.pinned')}:</span> {conversation.pinnedMessageText}
+              <span className="font-semibold">{t('chat.pinned')}:</span>{' '}
+              {getSpecialMessagePreview(conversation.pinnedMessageText, language) ||
+                conversation.pinnedMessageText}
             </p>
           </button>
           <button
@@ -1382,7 +1535,130 @@ export function ChatWindow({
               );
             }
 
+            // Reminder event card (centered notification-style card, zero extra Firestore rules)
+            const reminderPayload = !msg.unsent ? parseReminder(msg.content) : null;
+            if (reminderPayload) {
+              const countdown = formatReminderCountdown(
+                reminderPayload.dueAt,
+                reminderPayload.repeat,
+                language,
+                nowMs
+              );
+              const isMutedRem = isReminderMutedLocal(reminderPayload.id);
+              void reminderMuteTick;
+              const dueDate = new Date(countdown.effectiveDueAt);
+              const dueFormatted = dueDate.toLocaleString(language === 'vi' ? 'vi-VN' : 'en-US', {
+                weekday: 'short',
+                day: '2-digit',
+                month: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+              });
+              const repeatLabel =
+                reminderPayload.repeat === 'daily'
+                  ? t('reminder.repeatDaily')
+                  : reminderPayload.repeat === 'weekly'
+                    ? t('reminder.repeatWeekly')
+                    : '';
+              const badgeTone =
+                countdown.state === 'due'
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                  : countdown.state === 'past'
+                    ? 'bg-[#EFEFEC] dark:bg-[#232320] text-[#6E6E68] dark:text-[#9A9A92] border-[#E4E4E0] dark:border-[#2C2C28]'
+                    : 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30';
+              const remCreator = getDisplayName(msg.senderId, msg.senderName);
+              const isRemHighlighted = highlightedMessageId === msg.id;
+
+              return (
+                <div
+                  key={msg.id}
+                  id={`msg-${msg.id}`}
+                  className={`transition-all rounded-2xl ${
+                    isRemHighlighted ? 'ring-2 ring-[#2563EB]/50 bg-[#2563EB]/5 p-1 -m-1' : ''
+                  }`}
+                >
+                  {showDateDivider && (
+                    <div className="my-5 flex items-center gap-3">
+                      <span className="flex-1 h-px bg-[#E4E4E0] dark:bg-[#242421]" />
+                      <span className="text-[11px] font-mono text-[#9A9A92] shrink-0">
+                        {dateLabel}
+                      </span>
+                      <span className="flex-1 h-px bg-[#E4E4E0] dark:bg-[#242421]" />
+                    </div>
+                  )}
+                  <div className="my-3 flex justify-center">
+                    <div className="w-full max-w-xs sm:max-w-sm rounded-2xl border border-amber-300/60 dark:border-amber-700/50 bg-[#FFFFFF] dark:bg-[#181816] shadow-xs overflow-hidden">
+                      <div className="px-3.5 py-2 bg-gradient-to-r from-amber-50 to-orange-50 dark:from-amber-950/40 dark:to-orange-950/30 border-b border-amber-200/70 dark:border-amber-800/40 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                          <BellRing className="w-3.5 h-3.5 shrink-0" />
+                          <span>{t('reminder.badge')}</span>
+                          {repeatLabel && (
+                            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-amber-200/60 dark:bg-amber-900/60">
+                              {repeatLabel}
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border shrink-0 tabular-nums ${badgeTone}`}
+                        >
+                          {countdown.label}
+                        </span>
+                      </div>
+                      <div className="px-3.5 py-3 space-y-1.5">
+                        <p className="text-sm font-semibold text-[#141413] dark:text-[#F5F4F0] leading-snug">
+                          {reminderPayload.title}
+                        </p>
+                        <p className="text-xs font-mono text-[#6E6E68] dark:text-[#9A9A92] tabular-nums flex items-center gap-1.5">
+                          <Clock className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                          <span>{dueFormatted}</span>
+                        </p>
+                        {reminderPayload.note && (
+                          <p className="text-xs text-[#575652] dark:text-[#B4B3AC] whitespace-pre-wrap pt-0.5">
+                            {reminderPayload.note}
+                          </p>
+                        )}
+                      </div>
+                      <div className="px-3.5 py-2 border-t border-[#EFEFEC] dark:border-[#242421] flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-[#9A9A92] truncate">
+                          {remCreator} · {formatMessageTime(msg.createdAt)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            toggleReminderMutedLocal(reminderPayload.id);
+                            setReminderMuteTick((n) => n + 1);
+                          }}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer shrink-0 ${
+                            isMutedRem
+                              ? 'border-[#E4E4E0] dark:border-[#2C2C28] text-[#6E6E68] dark:text-[#9A9A92] hover:bg-[#F7F7F5] dark:hover:bg-[#232320]'
+                              : 'border-amber-300/80 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/70'
+                          }`}
+                        >
+                          {isMutedRem ? (
+                            <>
+                              <BellOff className="w-3 h-3" />
+                              <span>{t('reminder.remindOff')}</span>
+                            </>
+                          ) : (
+                            <>
+                              <BellRing className="w-3 h-3" />
+                              <span>{t('reminder.remindOn')}</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            }
+
             const isMine = msg.senderId === currentUser.uid;
+            const stickerDef = !msg.unsent ? parseSticker(msg.content) : null;
+            const contactCard = !msg.unsent && !stickerDef ? parseContactCard(msg.content) : null;
+            const isSpecialMessage = Boolean(stickerDef || contactCard || isSpecialMessageContent(msg.content));
+            const previewForAction =
+              getSpecialMessagePreview(msg.content, language) || msg.content || t('cw.attachment');
             const senderProfile = profilesMap[msg.senderId];
             const senderLabel = getDisplayName(msg.senderId, msg.senderName);
             const sameSenderAsPrev =
@@ -1481,7 +1757,10 @@ export function ChatWindow({
                                 messageId: msg.id,
                                 senderId: msg.senderId,
                                 senderName: senderLabel,
-                                content: msg.content || `[${t('cw.attachment')}]`,
+                                content:
+                                  getSpecialMessagePreview(msg.content, language) ||
+                                  msg.content ||
+                                  `[${t('cw.attachment')}]`,
                                 type: msg.type,
                               })
                             }
@@ -1490,7 +1769,7 @@ export function ChatWindow({
                           >
                             <Reply className="w-3.5 h-3.5" />
                           </button>
-                          {msg.type === 'text' && (
+                          {msg.type === 'text' && !isSpecialMessage && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1529,7 +1808,7 @@ export function ChatWindow({
                               pinConversationMessage(
                                 conversation.id,
                                 msg.id,
-                                msg.content || t('cw.attachment')
+                                previewForAction
                               )
                             }
                             title={t('chat.pin')}
@@ -1551,12 +1830,14 @@ export function ChatWindow({
                       {/* Bubble */}
                       <div
                         className={`rounded-2xl text-sm leading-relaxed break-words ${
-                          isStandaloneVisualMedia
-                            ? `p-0 bg-transparent shadow-none overflow-hidden ${
-                                isDisappearing
-                                  ? 'border-2 border-dashed border-[#2563EB]/80 dark:border-[#60A5FA]/80'
-                                  : 'border-0'
-                              }`
+                          stickerDef || contactCard
+                            ? 'p-0 bg-transparent shadow-none border-0'
+                            : isStandaloneVisualMedia
+                              ? `p-0 bg-transparent shadow-none overflow-hidden ${
+                                  isDisappearing
+                                    ? 'border-2 border-dashed border-[#2563EB]/80 dark:border-[#60A5FA]/80'
+                                    : 'border-0'
+                                }`
                             : hasOnlyVisualMedia
                               ? `overflow-hidden ${
                                   isMine
@@ -1592,7 +1873,13 @@ export function ChatWindow({
                           <p
                             className={`text-[11px] flex items-center gap-1 ${
                               hasOnlyVisualMedia ? 'px-3.5 pt-2 pb-1' : 'mb-1'
-                            } ${isMine ? 'text-white/80' : 'text-[#9A9A92]'}`}
+                            } ${
+                              stickerDef || contactCard
+                                ? 'text-[#6E6E68] dark:text-[#9A9A92]'
+                                : isMine
+                                  ? 'text-white/80'
+                                  : 'text-[#9A9A92]'
+                            }`}
                           >
                             <Forward className="w-3 h-3" /> {t('cw.forwarded')}
                           </p>
@@ -1604,7 +1891,7 @@ export function ChatWindow({
                               type="button"
                               onClick={() => scrollToMessage(msg.replyTo!.messageId)}
                               className={`w-full text-left ${hasOnlyVisualMedia ? '' : 'mb-2'} px-2.5 py-1.5 rounded-lg text-xs border cursor-pointer ${
-                                isMine
+                                isMine && !stickerDef && !contactCard
                                   ? 'bg-black/15 border-white/25 text-white/95'
                                   : 'bg-[#F7F7F5] dark:bg-[#111110] border-[#E4E4E0] dark:border-[#2C2C28] text-[#6E6E68] dark:text-[#D5D4CE]'
                               }`}
@@ -1756,20 +2043,93 @@ export function ChatWindow({
                           )
                         )}
 
-                        {msg.content && msg.type !== 'poll' && (
-                          msg.unsent ? (
-                            <p className={`whitespace-pre-wrap ${hasOnlyVisualMedia ? 'px-3.5 py-2' : ''}`}>
-                              {msg.content}
-                            </p>
-                          ) : (
-                            <FormattedMessageContent
-                              content={msg.content}
-                              highlightTerm={searchTerm}
-                              isMine={isMine}
-                              currentUsername={currentUser.username}
-                              mentionLookup={mentionLookup}
-                              paddingClassName={hasOnlyVisualMedia ? 'px-3.5 py-2' : ''}
-                            />
+                        {stickerDef ? (
+                          <div
+                            className={`flex flex-col items-center justify-center rounded-3xl border bg-gradient-to-br px-6 py-4 shadow-xs select-none transition-transform hover:scale-[1.03] ${stickerDef.bgClass} ${stickerDef.borderClass}`}
+                          >
+                            <span className="text-6xl leading-none drop-shadow-xs">
+                              {stickerDef.emoji}
+                            </span>
+                            <span
+                              className={`mt-2 text-xs font-bold tracking-tight ${stickerDef.textClass}`}
+                            >
+                              {language === 'vi' ? stickerDef.labelVi : stickerDef.labelEn}
+                            </span>
+                          </div>
+                        ) : contactCard ? (
+                          <div className="w-[248px] max-w-[78vw] rounded-2xl border border-[#E4E4E0] dark:border-[#2C2C28] bg-[#FFFFFF] dark:bg-[#181816] shadow-xs overflow-hidden">
+                            <div className="px-3.5 py-2 bg-[#F7F7F5] dark:bg-[#121210] border-b border-[#EFEFEC] dark:border-[#242421] flex items-center gap-1.5 text-[11px] font-semibold text-[#6E6E68] dark:text-[#9A9A92]">
+                              <Contact className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
+                              <span>{t('contactCard.badge')}</span>
+                            </div>
+                            <div className="p-3.5 flex items-center gap-3">
+                              <Avatar
+                                src={contactCard.avatar}
+                                name={contactCard.displayName}
+                                size="md"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <p className="text-sm font-semibold text-[#141413] dark:text-[#F5F4F0] truncate">
+                                  {contactCard.displayName}
+                                </p>
+                                <p className="text-xs font-mono text-[#6E6E68] dark:text-[#9A9A92] truncate">
+                                  @{contactCard.username}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-2 border-t border-[#EFEFEC] dark:border-[#242421] divide-x divide-[#EFEFEC] dark:divide-[#242421]">
+                              {contactCard.uid === currentUser.uid ? (
+                                <button
+                                  type="button"
+                                  onClick={() => navigate(`/profile/${contactCard.username}`)}
+                                  className="col-span-2 py-2.5 text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:bg-[#F7F7F5] dark:hover:bg-[#232320] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                                >
+                                  <User className="w-3.5 h-3.5" />
+                                  <span>{t('contactCard.myProfileBtn')}</span>
+                                </button>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={openingContactUid === contactCard.uid}
+                                    onClick={() => void handleMessageContact(contactCard.uid)}
+                                    className="py-2.5 text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:bg-[#F7F7F5] dark:hover:bg-[#232320] flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                                  >
+                                    {openingContactUid === contactCard.uid ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <MessageSquare className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>{t('contactCard.messageBtn')}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => navigate(`/profile/${contactCard.username}`)}
+                                    className="py-2.5 text-xs font-semibold text-[#575652] dark:text-[#D5D4CE] hover:bg-[#F7F7F5] dark:hover:bg-[#232320] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                                  >
+                                    <User className="w-3.5 h-3.5" />
+                                    <span>{t('contactCard.profileBtn')}</span>
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        ) : (
+                          msg.content && msg.type !== 'poll' && (
+                            msg.unsent ? (
+                              <p className={`whitespace-pre-wrap ${hasOnlyVisualMedia ? 'px-3.5 py-2' : ''}`}>
+                                {msg.content}
+                              </p>
+                            ) : (
+                              <FormattedMessageContent
+                                content={msg.content}
+                                highlightTerm={searchTerm}
+                                isMine={isMine}
+                                currentUsername={currentUser.username}
+                                mentionLookup={mentionLookup}
+                                paddingClassName={hasOnlyVisualMedia ? 'px-3.5 py-2' : ''}
+                              />
+                            )
                           )
                         )}
                       </div>
@@ -1794,7 +2154,10 @@ export function ChatWindow({
                                 messageId: msg.id,
                                 senderId: msg.senderId,
                                 senderName: senderLabel,
-                                content: msg.content || `[${t('cw.attachment')}]`,
+                                content:
+                                  getSpecialMessagePreview(msg.content, language) ||
+                                  msg.content ||
+                                  `[${t('cw.attachment')}]`,
                                 type: msg.type,
                               })
                             }
@@ -1803,7 +2166,7 @@ export function ChatWindow({
                           >
                             <Reply className="w-3.5 h-3.5" />
                           </button>
-                          {msg.content && (
+                          {msg.content && !isSpecialMessage && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1830,7 +2193,7 @@ export function ChatWindow({
                               pinConversationMessage(
                                 conversation.id,
                                 msg.id,
-                                msg.content || t('cw.attachment')
+                                previewForAction
                               )
                             }
                             title={t('chat.pin')}
@@ -2286,6 +2649,7 @@ export function ChatWindow({
               <div ref={emojiContainerRef} className="absolute bottom-full mb-2 left-0 max-w-full z-40">
                 <EmojiPickerPopover
                   onSelect={(emoji) => setDraft((prev) => prev + emoji)}
+                  onSelectSticker={(stickerId) => void handleSendSticker(stickerId)}
                   onClose={() => setShowEmojiPicker(false)}
                 />
               </div>
@@ -2425,6 +2789,28 @@ export function ChatWindow({
                   type="button"
                   onClick={() => {
                     setShowMobileActions(false);
+                    setShowReminderModal(true);
+                  }}
+                  className="flex flex-col items-center gap-1 py-2 px-1 rounded-xl text-[11px] font-medium text-[#575652] dark:text-[#B4B3AC] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] cursor-pointer"
+                >
+                  <BellRing className="w-4.5 h-4.5 text-amber-600 dark:text-amber-400" />
+                  <span>{t('reminder.btnLabel')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMobileActions(false);
+                    setShowContactModal(true);
+                  }}
+                  className="flex flex-col items-center gap-1 py-2 px-1 rounded-xl text-[11px] font-medium text-[#575652] dark:text-[#B4B3AC] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] cursor-pointer"
+                >
+                  <Contact className="w-4.5 h-4.5 text-[#2563EB] dark:text-[#60A5FA]" />
+                  <span>{t('contactCard.btnLabel')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMobileActions(false);
                     setIsRecordingVoice(true);
                   }}
                   className="flex flex-col items-center gap-1 py-2 px-1 rounded-xl text-[11px] font-medium text-[#575652] dark:text-[#B4B3AC] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] cursor-pointer"
@@ -2519,6 +2905,24 @@ export function ChatWindow({
                     <CalendarClock className="w-5 h-5" />
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setShowReminderModal(true)}
+                  title={t('reminder.btnTitle')}
+                  aria-label={t('reminder.btnTitle')}
+                  className="hidden sm:inline-flex p-2 rounded-xl text-[#6E6E68] dark:text-[#9A9A92] hover:text-amber-600 dark:hover:text-amber-400 hover:bg-[#EFEFEC] dark:hover:bg-[#232320] transition-colors cursor-pointer"
+                >
+                  <BellRing className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowContactModal(true)}
+                  title={t('contactCard.btnTitle')}
+                  aria-label={t('contactCard.btnTitle')}
+                  className="hidden sm:inline-flex p-2 rounded-xl text-[#6E6E68] dark:text-[#9A9A92] hover:text-[#2563EB] dark:hover:text-[#60A5FA] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] transition-colors cursor-pointer"
+                >
+                  <Contact className="w-5 h-5" />
+                </button>
                 <button
                   type="button"
                   onClick={() => setIsRecordingVoice(true)}
@@ -2669,6 +3073,20 @@ export function ChatWindow({
           onClose={() => setShowScheduleModal(false)}
         />
       )}
+
+      <ShareContactModal
+        open={showContactModal}
+        currentUser={currentUser}
+        friends={friends}
+        onSendCard={handleSendContactCard}
+        onClose={() => setShowContactModal(false)}
+      />
+
+      <CreateReminderModal
+        open={showReminderModal}
+        onCreate={handleCreateReminder}
+        onClose={() => setShowReminderModal(false)}
+      />
 
       <ScreenCaptureCropModal
         capture={capturedScreen}
