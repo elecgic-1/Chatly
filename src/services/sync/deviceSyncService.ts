@@ -112,45 +112,154 @@ export function saveDeviceSyncState(uid: string, state: DeviceSyncState): void {
   );
 }
 
+const NEW_SESSION_FLAG_PREFIX = 'chatly_new_session_flag_';
+const EXISTING_SESSION_GRACE_MS = 2 * 60 * 1000; // 2 minutes
+
+function getNewSessionFlagKey(uid: string, sessionId = getCurrentSessionId()): string {
+  return `${NEW_SESSION_FLAG_PREFIX}${uid}_${sessionId}`;
+}
+
 /**
- * Determine whether this device should start as 'trusted' (first/only device)
- * or 'pending_sync' (brand-new device joining an account with older active sessions).
+ * Called strictly when registerCurrentDeviceSession() creates a brand-new
+ * Firestore session document (!snap.exists()). Prevents existing pre-logged-in
+ * devices from ever being falsely treated as new logins.
+ */
+export function markSessionAsNewlyCreated(uid: string, sessionId = getCurrentSessionId()): void {
+  if (typeof window === 'undefined' || !uid || !sessionId) return;
+  try {
+    window.localStorage.setItem(getNewSessionFlagKey(uid, sessionId), String(Date.now()));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function wasSessionMarkedNewlyCreated(uid: string, sessionId: string): boolean {
+  if (typeof window === 'undefined' || !uid || !sessionId) return false;
+  try {
+    return Boolean(window.localStorage.getItem(getNewSessionFlagKey(uid, sessionId)));
+  } catch {
+    return false;
+  }
+}
+
+function clearNewSessionFlag(uid: string, sessionId: string): void {
+  if (typeof window === 'undefined' || !uid || !sessionId) return;
+  try {
+    window.localStorage.removeItem(getNewSessionFlagKey(uid, sessionId));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * Determine whether this device should start as 'trusted' (existing/first/only device)
+ * or 'pending_sync' (genuinely brand-new login joining an account with older active sessions).
+ * Also auto-heals existing pre-logged-in devices that were falsely flagged as pending_sync
+ * when the sync feature first rolled out.
  */
 export async function resolveDeviceSyncState(uid: string): Promise<DeviceSyncState> {
+  const currentSessionId = getCurrentSessionId();
   const existing = getStoredDeviceSyncState(uid);
-  if (existing) {
+
+  if (existing && (existing.status === 'trusted' || existing.status === 'synced')) {
     return existing;
   }
-
-  const currentSessionId = getCurrentSessionId();
-  let otherActiveSessions = 0;
 
   try {
     const snap = await getDocs(query(collection(db, 'users', uid, 'sessions'), limit(30)));
     const now = Date.now();
     const staleMs = 45 * 24 * 60 * 60 * 1000; // ignore ghost sessions inactive >45 days
+
+    let myCreatedMs = 0;
+    let mySessionExists = false;
+    let otherActiveSessions = 0;
+    let hasOlderOtherSession = false;
+
     for (const d of snap.docs) {
-      if (d.id === currentSessionId) continue;
-      const data = d.data() as { revoked?: boolean; lastActiveAt?: Timestamp };
+      const data = d.data() as {
+        revoked?: boolean;
+        createdAt?: Timestamp;
+        lastActiveAt?: Timestamp;
+      };
+      if (d.id === currentSessionId) {
+        mySessionExists = true;
+        myCreatedMs = data.createdAt?.toMillis?.() || 0;
+        continue;
+      }
       if (data.revoked) continue;
       const lastMs = data.lastActiveAt?.toMillis?.() || 0;
       if (lastMs > 0 && now - lastMs > staleMs) continue;
       otherActiveSessions += 1;
     }
+
+    if (mySessionExists && myCreatedMs > 0) {
+      for (const d of snap.docs) {
+        if (d.id === currentSessionId) continue;
+        const data = d.data() as {
+          revoked?: boolean;
+          createdAt?: Timestamp;
+          lastActiveAt?: Timestamp;
+        };
+        if (data.revoked) continue;
+        const lastMs = data.lastActiveAt?.toMillis?.() || 0;
+        if (lastMs > 0 && now - lastMs > staleMs) continue;
+        const otherCreatedMs = data.createdAt?.toMillis?.() || 0;
+        if (otherCreatedMs > 0 && otherCreatedMs < myCreatedMs) {
+          hasOlderOtherSession = true;
+          break;
+        }
+      }
+    }
+
+    const markedNew = wasSessionMarkedNewlyCreated(uid, currentSessionId);
+
+    // Auto-heal: if this device was previously marked pending_sync, check if its
+    // Firestore session actually existed BEFORE anchorMs (or isn't the newest session).
+    if (existing && existing.status === 'pending_sync') {
+      const existedBeforeAnchor =
+        mySessionExists && myCreatedMs > 0 && myCreatedMs < existing.anchorMs - EXISTING_SESSION_GRACE_MS;
+      const isNotBrandNewAndOldSession =
+        !markedNew && mySessionExists && (!hasOlderOtherSession || existedBeforeAnchor);
+
+      if (existedBeforeAnchor || isNotBrandNewAndOldSession || otherActiveSessions === 0) {
+        clearNewSessionFlag(uid, currentSessionId);
+        const healed: DeviceSyncState = { status: 'trusted', anchorMs: 0 };
+        saveDeviceSyncState(uid, healed);
+        return healed;
+      }
+      return existing;
+    }
+
+    // No stored sync state yet:
+    // Only lock history when this is a GENUINELY newly created session AND another
+    // older active session already exists. Pre-existing sessions are always trusted!
+    const isFreshlyCreatedSession =
+      markedNew ||
+      !mySessionExists ||
+      (myCreatedMs > 0 && now - myCreatedMs <= EXISTING_SESSION_GRACE_MS);
+
+    const shouldRequireSync =
+      otherActiveSessions > 0 &&
+      isFreshlyCreatedSession &&
+      (!mySessionExists || myCreatedMs === 0 || hasOlderOtherSession);
+
+    const next: DeviceSyncState = shouldRequireSync
+      ? { status: 'pending_sync', anchorMs: Date.now(), dismissedPrompt: false }
+      : { status: 'trusted', anchorMs: 0 };
+
+    if (!shouldRequireSync) {
+      clearNewSessionFlag(uid, currentSessionId);
+    }
+
+    saveDeviceSyncState(uid, next);
+    return next;
   } catch {
-    // On network failure, avoid falsely locking user out of history
+    // On network failure, preserve existing state if present; otherwise avoid locking out
+    if (existing) return existing;
     const fallback: DeviceSyncState = { status: 'trusted', anchorMs: 0 };
     saveDeviceSyncState(uid, fallback);
     return fallback;
   }
-
-  const next: DeviceSyncState =
-    otherActiveSessions > 0
-      ? { status: 'pending_sync', anchorMs: Date.now(), dismissedPrompt: false }
-      : { status: 'trusted', anchorMs: 0 };
-
-  saveDeviceSyncState(uid, next);
-  return next;
 }
 
 export function skipHistorySyncAndStartFresh(uid: string): DeviceSyncState {

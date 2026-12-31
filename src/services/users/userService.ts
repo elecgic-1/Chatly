@@ -738,6 +738,16 @@ export async function registerCurrentDeviceSession(uid: string): Promise<string>
         lastActiveAt: serverTimestamp(),
         createdAt: serverTimestamp(),
       });
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(
+            `chatly_new_session_flag_${uid}_${sessionId}`,
+            String(Date.now())
+          );
+        } catch {
+          // ignore storage errors
+        }
+      }
     } else {
       await updateDoc(ref, {
         lastActiveAt: serverTimestamp(),

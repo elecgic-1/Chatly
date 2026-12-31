@@ -663,6 +663,7 @@ export default function MainChatPage() {
               ? 'Chưa đồng bộ lịch sử trên thiết bị này'
               : 'History not synced on this device',
           lastMessageType: 'text',
+          lastMessageSenderId: '',
         };
       }
       return c;
