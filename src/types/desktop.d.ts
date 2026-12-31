@@ -160,6 +160,16 @@ export interface ChatlyDesktopBridge {
   localMediaStats?: () => Promise<{ bytes: number; count: number; dir: string }>;
   localMediaClear?: () => Promise<{ bytes: number; count: number; dir: string }>;
   localMediaOpenFolder?: () => Promise<boolean>;
+  localMsgSaveBatch?: (uid: string, messages: unknown[]) => Promise<boolean>;
+  localMsgLoadConv?: (uid: string, conversationId: string) => Promise<unknown[]>;
+  localMsgLoadAll?: (uid: string) => Promise<unknown[]>;
+  localMsgStats?: (
+    uid: string
+  ) => Promise<{ count: number; convCount: number; bytes: number; dir: string }>;
+  localMsgClear?: (
+    uid: string
+  ) => Promise<{ count: number; convCount: number; bytes: number; dir: string }>;
+  localMsgOpenFolder?: (uid: string) => Promise<boolean>;
 }
 
 declare global {

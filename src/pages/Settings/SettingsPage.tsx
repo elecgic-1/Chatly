@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -28,6 +28,8 @@ import {
   HardDrive,
   Zap,
   MonitorOff,
+  Database,
+  Upload,
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { QuickRepliesModal } from '../../components/chat/QuickRepliesModal';
@@ -46,9 +48,20 @@ import {
 } from '../../services/storage/localMediaCache';
 import { clearResolvedMediaMemoryCache } from '../../services/storage/firestoreFileStore';
 import {
+  clearLocalMessageVault,
+  exportLocalHistoryBackup,
+  getAutoRelayCleanupEnabled,
+  getLocalMessageVaultStats,
   getStoredDeviceSyncState,
+  hasDesktopLocalMsgVault,
+  importLocalHistoryBackup,
+  openLocalMessageVaultFolder,
+  RELAY_RETENTION_DAYS,
   resolveDeviceSyncState,
+  runFullServerRelayCleanup,
+  setAutoRelayCleanupEnabled,
   type DeviceSyncState,
+  type LocalMessageVaultStats,
 } from '../../services/sync/deviceSyncService';
 import { DeviceSyncController } from '../../components/sync/DeviceSyncController';
 import { subscribeUserConversations } from '../../services/conversations/conversationService';
@@ -185,6 +198,16 @@ export default function SettingsPage() {
   );
   const [syncConversations, setSyncConversations] = useState<Conversation[]>([]);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [msgVaultStats, setMsgVaultStats] = useState<LocalMessageVaultStats | null>(null);
+  const [autoRelayCleanup, setAutoRelayCleanupState] = useState<boolean>(() =>
+    getAutoRelayCleanupEnabled()
+  );
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [cleaningRelay, setCleaningRelay] = useState(false);
+  const [clearVaultModalOpen, setClearVaultModalOpen] = useState(false);
+  const [clearingVault, setClearingVault] = useState(false);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
   // Permanent account deletion modal state
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
@@ -301,6 +324,30 @@ export default function SettingsPage() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!profile?.uid) return;
+    let cancelled = false;
+    const refreshStats = () => {
+      getLocalMessageVaultStats(profile.uid)
+        .then((stats) => {
+          if (!cancelled) setMsgVaultStats(stats);
+        })
+        .catch(() => {});
+    };
+    refreshStats();
+    const onVaultUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ uid?: string }>).detail;
+      if (!detail?.uid || detail.uid === profile.uid) {
+        refreshStats();
+      }
+    };
+    window.addEventListener('chatly:local-vault-updated', onVaultUpdated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('chatly:local-vault-updated', onVaultUpdated);
+    };
+  }, [profile?.uid]);
 
   useEffect(() => {
     if (!profile?.uid) return;
@@ -1573,6 +1620,192 @@ export default function SettingsPage() {
             </button>
           </div>
 
+          {/* Zalo-style Local Message Vault, Backup/Restore & 14-day Server Relay Cleanup */}
+          <div className="space-y-3 pt-3 border-t border-[#EFEFEC] dark:border-[#242421]">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <Database className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA] shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-[#141413] dark:text-[#F5F4F0]">
+                    {isVi ? 'Kho tin nhắn lưu trên máy (kiểu Zalo)' : 'Local message vault (Zalo-style)'}
+                  </p>
+                  <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92]">
+                    {isVi
+                      ? 'Toàn bộ tin nhắn đã nhận/gửi được lưu thẳng trên thiết bị này. Server chỉ giữ tạm 14 ngày để chuyển tiếp giữa các máy. Riêng "Tài liệu của tôi" luôn giữ trên cloud.'
+                      : 'All sent/received messages are saved directly on this device. The server only keeps a 14-day relay copy for delivery. "My Document" always stays on cloud.'}
+                  </p>
+                  {msgVaultStats && (
+                    <p className="text-[11px] font-mono text-[#2563EB] dark:text-[#60A5FA] mt-1 tabular-nums">
+                      {isVi
+                        ? `${msgVaultStats.backend === 'desktop' ? 'Ổ đĩa máy tính' : 'IndexedDB trình duyệt'} · ${msgVaultStats.count} tin nhắn · ${msgVaultStats.convCount} cuộc trò chuyện · ${formatFileSize(msgVaultStats.bytes)}`
+                        : `${msgVaultStats.backend === 'desktop' ? 'Desktop disk' : 'Browser IndexedDB'} · ${msgVaultStats.count} messages · ${msgVaultStats.convCount} chats · ${formatFileSize(msgVaultStats.bytes)}`}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                {hasDesktopLocalMsgVault() && profile?.uid && (
+                  <button
+                    type="button"
+                    onClick={() => void openLocalMessageVaultFolder(profile.uid)}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-[#DFDFDA] dark:border-[#2C2C28] bg-[#F7F7F5] dark:bg-[#0C0C0B] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] text-xs font-semibold text-[#141413] dark:text-[#F5F4F0] transition-colors cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
+                    <span>{isVi ? 'Mở thư mục' : 'Open folder'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={backupBusy || !profile?.uid}
+                  onClick={async () => {
+                    if (!profile?.uid) return;
+                    setBackupBusy(true);
+                    try {
+                      const myDocIds = syncConversations
+                        .filter((c) => c.directKey?.startsWith('mydoc_'))
+                        .map((c) => c.id);
+                      const res = await exportLocalHistoryBackup(profile.uid, myDocIds);
+                      showToast(
+                        isVi
+                          ? `Đã sao lưu ${res.messageCount} tin nhắn (${res.convCount} cuộc trò chuyện).`
+                          : `Backed up ${res.messageCount} messages (${res.convCount} chats).`,
+                        'success'
+                      );
+                    } catch (err) {
+                      showToast(
+                        (err as Error)?.message || (isVi ? 'Sao lưu thất bại.' : 'Backup failed.'),
+                        'error'
+                      );
+                    } finally {
+                      setBackupBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-[#DFDFDA] dark:border-[#2C2C28] bg-[#F7F7F5] dark:bg-[#0C0C0B] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] text-xs font-semibold text-[#141413] dark:text-[#F5F4F0] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {backupBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
+                  )}
+                  <span>{isVi ? 'Sao lưu' : 'Backup'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={restoreBusy || !profile?.uid}
+                  onClick={() => restoreInputRef.current?.click()}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-[#DFDFDA] dark:border-[#2C2C28] bg-[#F7F7F5] dark:bg-[#0C0C0B] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] text-xs font-semibold text-[#141413] dark:text-[#F5F4F0] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {restoreBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
+                  )}
+                  <span>{isVi ? 'Khôi phục' : 'Restore'}</span>
+                </button>
+                <input
+                  ref={restoreInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file || !profile?.uid) return;
+                    setRestoreBusy(true);
+                    try {
+                      const res = await importLocalHistoryBackup(profile.uid, file);
+                      showToast(
+                        isVi
+                          ? `Đã khôi phục ${res.importedMessages} tin nhắn (${res.convCount} cuộc trò chuyện).`
+                          : `Restored ${res.importedMessages} messages (${res.convCount} chats).`,
+                        'success'
+                      );
+                    } catch (err) {
+                      showToast(
+                        (err as Error)?.message || (isVi ? 'Khôi phục thất bại.' : 'Restore failed.'),
+                        'error'
+                      );
+                    } finally {
+                      setRestoreBusy(false);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={clearingVault || !profile?.uid}
+                  onClick={() => setClearVaultModalOpen(true)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-rose-500/30 bg-rose-500/8 hover:bg-rose-500/14 text-xs font-semibold text-rose-600 dark:text-rose-400 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{isVi ? 'Xóa kho tin nhắn' : 'Clear vault'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pl-6">
+              <div className="min-w-0">
+                <span className="text-xs font-medium text-[#141413] dark:text-[#F5F4F0] block">
+                  {isVi
+                    ? `Tự dọn bản tạm trên server sau ${RELAY_RETENTION_DAYS} ngày (chỉ tin đã gửi tới đủ máy)`
+                    : `Auto-clean server relay copies after ${RELAY_RETENTION_DAYS} days (delivered only)`}
+                </span>
+                <span className="text-[11px] text-[#6E6E68] dark:text-[#9A9A92]">
+                  {isVi
+                    ? 'Giữ máy chủ nhẹ như Zalo; bản lưu trên máy này vẫn còn nguyên và "Tài liệu của tôi" không bao giờ bị xóa.'
+                    : 'Keeps the server lightweight like Zalo; your local copy stays intact and "My Document" is never deleted.'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={cleaningRelay || !profile?.uid || syncState?.status === 'pending_sync'}
+                  onClick={async () => {
+                    if (!profile?.uid) return;
+                    setCleaningRelay(true);
+                    try {
+                      const res = await runFullServerRelayCleanup(profile.uid, syncConversations);
+                      showToast(
+                        isVi
+                          ? res.deletedCount > 0
+                            ? `Đã dọn ${res.deletedCount} bản tạm cũ trên server (đã giữ nguyên trên máy).`
+                            : 'Chưa có bản tạm nào đủ điều kiện (>14 ngày & đã nhận đủ).'
+                          : res.deletedCount > 0
+                            ? `Cleaned ${res.deletedCount} old relay copies from server (kept locally).`
+                            : 'No eligible old relay copies (>14d & delivered) found.',
+                        'success'
+                      );
+                    } finally {
+                      setCleaningRelay(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#DFDFDA] dark:border-[#2C2C28] bg-[#F7F7F5] dark:bg-[#0C0C0B] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] text-[11px] font-semibold text-[#141413] dark:text-[#F5F4F0] cursor-pointer disabled:opacity-50"
+                >
+                  {cleaningRelay && <Loader2 className="w-3 h-3 animate-spin" />}
+                  <span>{isVi ? 'Dọn ngay' : 'Clean now'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoRelayCleanup}
+                  onClick={() => {
+                    const next = !autoRelayCleanup;
+                    setAutoRelayCleanupState(next);
+                    setAutoRelayCleanupEnabled(next);
+                  }}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    autoRelayCleanup ? 'bg-[#2563EB]' : 'bg-[#D6D6D0] dark:bg-[#32322E]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4.5 w-4.5 rounded-full bg-white shadow transition-transform ${
+                      autoRelayCleanup ? 'translate-x-5.5' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+          </div>
+
           {/* Zalo-style Local Media Storage */}
           <div className="space-y-3 pt-3 border-t border-[#EFEFEC] dark:border-[#242421]">
             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
@@ -1959,6 +2192,71 @@ export default function SettingsPage() {
           onSyncStateUpdated={(next) => setSyncState(next)}
         />
       )}
+      {clearVaultModalOpen &&
+        profile?.uid &&
+        createPortal(
+          <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/55 backdrop-blur-xs p-4">
+            <div className="w-full max-w-md rounded-2xl border border-[#E4E4E0] dark:border-[#2A2A26] bg-white dark:bg-[#181816] p-6 shadow-2xl space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-display text-base font-semibold text-[#141413] dark:text-[#F5F4F0]">
+                      {isVi ? 'Xóa kho tin nhắn trên máy?' : 'Clear local message vault?'}
+                    </h3>
+                    <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92] mt-1 leading-relaxed">
+                      {isVi
+                        ? 'Các tin nhắn cũ đã bị dọn khỏi server sẽ không thể khôi phục nếu bạn chưa sao lưu (.json) hoặc không còn thiết bị cũ để đồng bộ. "Tài liệu của tôi" vẫn an toàn trên cloud.'
+                        : 'Old messages already removed from the server cannot be recovered without a backup (.json) or another synced device. "My Document" stays safe on cloud.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setClearVaultModalOpen(false)}
+                  className="p-1.5 rounded-lg text-[#6E6E68] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={clearingVault}
+                  onClick={() => setClearVaultModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-[#DFDFDA] dark:border-[#2C2C28] text-xs font-semibold hover:bg-[#F4F4F1] dark:hover:bg-[#232320] cursor-pointer"
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="button"
+                  disabled={clearingVault}
+                  onClick={async () => {
+                    setClearingVault(true);
+                    try {
+                      const stats = await clearLocalMessageVault(profile.uid);
+                      setMsgVaultStats(stats);
+                      setClearVaultModalOpen(false);
+                      showToast(
+                        isVi ? 'Đã xóa kho tin nhắn trên máy này.' : 'Cleared local message vault.',
+                        'success'
+                      );
+                    } finally {
+                      setClearingVault(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {clearingVault && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{isVi ? 'Xóa ngay' : 'Clear now'}</span>
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

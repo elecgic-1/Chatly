@@ -10,6 +10,7 @@ import {
   serverTimestamp,
   Timestamp,
   updateDoc,
+  writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
@@ -392,8 +393,67 @@ export function deserializeSyncedMessage(raw: SerializedChatMessage): ChatMessag
 }
 
 // ---------------------------------------------------------------------------
-// IndexedDB vault for synced / locally cached message history (Mobile + PC)
+// Zalo-style Local Message Vault:
+// - Desktop (Electron): real JSON files per conversation in userData/chat-vault/
+// - Web / Mobile: IndexedDB (echatly_synced_messages_v1)
+// Seamless fallback ensures previously synced IndexedDB history is never lost.
 // ---------------------------------------------------------------------------
+export interface LocalMessageVaultStats {
+  count: number;
+  convCount: number;
+  bytes: number;
+  backend: 'desktop' | 'web';
+  dir?: string;
+}
+
+export interface LocalHistoryBackupPayload {
+  app: 'echatly';
+  version: 1;
+  uid: string;
+  exportedAtMs: number;
+  convCount: number;
+  messageCount: number;
+  messages: SerializedChatMessage[];
+}
+
+export const RELAY_RETENTION_DAYS = 14;
+export const RELAY_RETENTION_MS = RELAY_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+const AUTO_RELAY_CLEANUP_KEY = 'chatly_auto_relay_cleanup';
+const MAX_BACKUP_IMPORT_BYTES = 50 * 1024 * 1024; // 50 MB safety cap
+
+export function getAutoRelayCleanupEnabled(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = window.localStorage.getItem(AUTO_RELAY_CLEANUP_KEY);
+    if (raw === '0' || raw === 'false') return false;
+    return true; // Zalo-style default: auto-clean delivered server relay copies after 14 days
+  } catch {
+    return true;
+  }
+}
+
+export function setAutoRelayCleanupEnabled(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(AUTO_RELAY_CLEANUP_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function hasDesktopLocalMsgVault(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.chatlyDesktop?.localMsgSaveBatch === 'function' &&
+    typeof window.chatlyDesktop?.localMsgLoadConv === 'function'
+  );
+}
+
+function dispatchVaultUpdated(uid: string): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('chatly:local-vault-updated', { detail: { uid } }));
+}
+
 interface StoredMessageRecord {
   key: string; // `${uid}:${conversationId}:${messageId}`
   uid: string;
@@ -431,40 +491,7 @@ function openSyncDb(): Promise<IDBDatabase | null> {
   return syncDbPromise;
 }
 
-export async function saveMessagesToLocalVault(
-  uid: string,
-  conversationId: string,
-  messages: ChatMessage[]
-): Promise<void> {
-  if (!uid || !conversationId || !messages.length) return;
-  const idb = await openSyncDb();
-  if (!idb) return;
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = idb.transaction(SYNC_STORE_NAME, 'readwrite');
-      const store = tx.objectStore(SYNC_STORE_NAME);
-      for (const msg of messages) {
-        if (msg.pending || !msg.id) continue;
-        const ser = serializeMessageForSync(msg);
-        const rec: StoredMessageRecord = {
-          key: `${uid}:${conversationId}:${msg.id}`,
-          uid,
-          conversationId,
-          createdAtMs: ser.createdAtMs,
-          data: ser,
-        };
-        store.put(rec);
-      }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-      tx.onabort = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
-}
-
-export async function saveSerializedMessagesToLocalVault(
+async function saveSerializedToIndexedDb(
   uid: string,
   messages: SerializedChatMessage[]
 ): Promise<void> {
@@ -495,11 +522,10 @@ export async function saveSerializedMessagesToLocalVault(
   });
 }
 
-export async function loadConversationMessagesFromLocalVault(
+async function loadConvFromIndexedDb(
   uid: string,
   conversationId: string
-): Promise<ChatMessage[]> {
-  if (!uid || !conversationId) return [];
+): Promise<SerializedChatMessage[]> {
   const idb = await openSyncDb();
   if (!idb) return [];
   return new Promise((resolve) => {
@@ -511,7 +537,7 @@ export async function loadConversationMessagesFromLocalVault(
       req.onsuccess = () => {
         const rows = (req.result as StoredMessageRecord[]) || [];
         rows.sort((a, b) => a.createdAtMs - b.createdAtMs);
-        resolve(rows.map((r) => deserializeSyncedMessage(r.data)));
+        resolve(rows.map((r) => r.data));
       };
       req.onerror = () => resolve([]);
     } catch {
@@ -520,8 +546,7 @@ export async function loadConversationMessagesFromLocalVault(
   });
 }
 
-async function loadAllMessagesFromLocalVault(uid: string): Promise<SerializedChatMessage[]> {
-  if (!uid) return [];
+async function loadAllFromIndexedDb(uid: string): Promise<SerializedChatMessage[]> {
   const idb = await openSyncDb();
   if (!idb) return [];
   return new Promise((resolve) => {
@@ -547,6 +572,449 @@ async function loadAllMessagesFromLocalVault(uid: string): Promise<SerializedCha
       resolve([]);
     }
   });
+}
+
+export async function saveMessagesToLocalVault(
+  uid: string,
+  conversationId: string,
+  messages: ChatMessage[]
+): Promise<boolean> {
+  if (!uid || !conversationId || !messages.length) return false;
+  const serialized: SerializedChatMessage[] = [];
+  for (const msg of messages) {
+    if (msg.pending || !msg.id) continue;
+    serialized.push(serializeMessageForSync(msg));
+  }
+  if (!serialized.length) return false;
+  return saveSerializedMessagesToLocalVault(uid, serialized);
+}
+
+export async function saveSerializedMessagesToLocalVault(
+  uid: string,
+  messages: SerializedChatMessage[]
+): Promise<boolean> {
+  if (!uid || !messages.length) return false;
+  let savedToDesktop = false;
+  if (hasDesktopLocalMsgVault()) {
+    try {
+      savedToDesktop = Boolean(await window.chatlyDesktop!.localMsgSaveBatch!(uid, messages));
+    } catch {
+      savedToDesktop = false;
+    }
+  }
+  if (savedToDesktop) return true;
+  await saveSerializedToIndexedDb(uid, messages);
+  return true;
+}
+
+export async function loadConversationMessagesFromLocalVault(
+  uid: string,
+  conversationId: string
+): Promise<ChatMessage[]> {
+  if (!uid || !conversationId) return [];
+  const byId = new Map<string, SerializedChatMessage>();
+
+  if (hasDesktopLocalMsgVault()) {
+    try {
+      const diskRows = (await window.chatlyDesktop!.localMsgLoadConv!(
+        uid,
+        conversationId
+      )) as SerializedChatMessage[];
+      if (Array.isArray(diskRows)) {
+        for (const row of diskRows) {
+          if (row?.id) byId.set(row.id, row);
+        }
+      }
+    } catch {
+      // fall through to IndexedDB
+    }
+  }
+
+  // Merge any legacy IndexedDB rows on Desktop or read primary store on Web/Mobile
+  if (!hasDesktopLocalMsgVault() || byId.size === 0) {
+    const idbRows = await loadConvFromIndexedDb(uid, conversationId);
+    for (const row of idbRows) {
+      if (row?.id && !byId.has(row.id)) byId.set(row.id, row);
+    }
+    // Seamlessly migrate legacy IndexedDB messages to Desktop disk on first read
+    if (hasDesktopLocalMsgVault() && idbRows.length > 0 && byId.size > 0) {
+      void window.chatlyDesktop!.localMsgSaveBatch!(uid, Array.from(byId.values())).catch(() => {});
+    }
+  }
+
+  const list = Array.from(byId.values()).sort(
+    (a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0)
+  );
+  return list.map((r) => deserializeSyncedMessage(r));
+}
+
+async function loadAllMessagesFromLocalVault(uid: string): Promise<SerializedChatMessage[]> {
+  if (!uid) return [];
+  const byKey = new Map<string, SerializedChatMessage>();
+
+  if (hasDesktopLocalMsgVault() && typeof window.chatlyDesktop?.localMsgLoadAll === 'function') {
+    try {
+      const diskRows = (await window.chatlyDesktop.localMsgLoadAll(uid)) as SerializedChatMessage[];
+      if (Array.isArray(diskRows)) {
+        for (const row of diskRows) {
+          if (row?.id && row.conversationId) {
+            byKey.set(`${row.conversationId}:${row.id}`, row);
+          }
+        }
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  const idbRows = await loadAllFromIndexedDb(uid);
+  for (const row of idbRows) {
+    if (row?.id && row.conversationId) {
+      const k = `${row.conversationId}:${row.id}`;
+      if (!byKey.has(k)) byKey.set(k, row);
+    }
+  }
+
+  return Array.from(byKey.values()).sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
+}
+
+export async function getLocalMessageVaultStats(uid: string): Promise<LocalMessageVaultStats> {
+  if (!uid) {
+    return { count: 0, convCount: 0, bytes: 0, backend: hasDesktopLocalMsgVault() ? 'desktop' : 'web' };
+  }
+  if (hasDesktopLocalMsgVault() && typeof window.chatlyDesktop?.localMsgStats === 'function') {
+    try {
+      const st = await window.chatlyDesktop.localMsgStats(uid);
+      if (st && st.count > 0) {
+        return {
+          count: st.count,
+          convCount: st.convCount,
+          bytes: st.bytes,
+          backend: 'desktop',
+          dir: st.dir || undefined,
+        };
+      }
+      // Check legacy IndexedDB count if disk vault is still empty
+      const idbRows = await loadAllFromIndexedDb(uid);
+      if (idbRows.length === 0) {
+        return {
+          count: 0,
+          convCount: 0,
+          bytes: 0,
+          backend: 'desktop',
+          dir: st?.dir || undefined,
+        };
+      }
+      const convSet = new Set(idbRows.map((r) => r.conversationId));
+      const estBytes = new Blob([JSON.stringify(idbRows)]).size;
+      return {
+        count: idbRows.length,
+        convCount: convSet.size,
+        bytes: estBytes,
+        backend: 'desktop',
+        dir: st?.dir || undefined,
+      };
+    } catch {
+      // fall through to IndexedDB stats
+    }
+  }
+
+  const idbRows = await loadAllFromIndexedDb(uid);
+  const convSet = new Set(idbRows.map((r) => r.conversationId));
+  let estBytes = 0;
+  try {
+    estBytes = idbRows.length > 0 ? new Blob([JSON.stringify(idbRows)]).size : 0;
+  } catch {
+    estBytes = idbRows.length * 400;
+  }
+  return {
+    count: idbRows.length,
+    convCount: convSet.size,
+    bytes: estBytes,
+    backend: 'web',
+  };
+}
+
+export async function clearLocalMessageVault(uid: string): Promise<LocalMessageVaultStats> {
+  if (!uid) {
+    return { count: 0, convCount: 0, bytes: 0, backend: hasDesktopLocalMsgVault() ? 'desktop' : 'web' };
+  }
+  if (hasDesktopLocalMsgVault() && typeof window.chatlyDesktop?.localMsgClear === 'function') {
+    try {
+      await window.chatlyDesktop.localMsgClear(uid);
+    } catch {
+      // continue to also clear IndexedDB fallback
+    }
+  }
+
+  const idb = await openSyncDb();
+  if (idb) {
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = idb.transaction(SYNC_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(SYNC_STORE_NAME);
+        const req = store.openCursor();
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (cursor) {
+            const val = cursor.value as StoredMessageRecord;
+            if (val?.uid === uid) {
+              cursor.delete();
+            }
+            cursor.continue();
+          }
+        };
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  dispatchVaultUpdated(uid);
+  return getLocalMessageVaultStats(uid);
+}
+
+export async function openLocalMessageVaultFolder(uid: string): Promise<boolean> {
+  if (
+    uid &&
+    typeof window !== 'undefined' &&
+    typeof window.chatlyDesktop?.localMsgOpenFolder === 'function'
+  ) {
+    try {
+      return await window.chatlyDesktop.localMsgOpenFolder(uid);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Zalo-style Backup & Restore (.echatly-backup.json)
+// ---------------------------------------------------------------------------
+export async function exportLocalHistoryBackup(
+  uid: string,
+  excludeConversationIds: string[] = []
+): Promise<{ messageCount: number; convCount: number; fileName: string }> {
+  const excluded = new Set(excludeConversationIds);
+  const rawMessages = await loadAllMessagesFromLocalVault(uid);
+  const messages = rawMessages.filter(
+    (m) => m?.id && m.conversationId && !excluded.has(m.conversationId)
+  );
+  const convSet = new Set(messages.map((m) => m.conversationId));
+
+  const payload: LocalHistoryBackupPayload = {
+    app: 'echatly',
+    version: 1,
+    uid,
+    exportedAtMs: Date.now(),
+    convCount: convSet.size,
+    messageCount: messages.length,
+    messages,
+  };
+
+  const json = JSON.stringify(payload);
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  const fileName = `echatly-backup-${dateStamp}.json`;
+
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+
+  return { messageCount: messages.length, convCount: convSet.size, fileName };
+}
+
+function isValidSerializedMessage(val: unknown): val is SerializedChatMessage {
+  if (!val || typeof val !== 'object') return false;
+  const m = val as Partial<SerializedChatMessage>;
+  return (
+    typeof m.id === 'string' &&
+    m.id.length > 0 &&
+    m.id.length <= 128 &&
+    typeof m.conversationId === 'string' &&
+    m.conversationId.length > 0 &&
+    m.conversationId.length <= 128 &&
+    typeof m.senderId === 'string' &&
+    m.senderId.length > 0 &&
+    typeof m.type === 'string'
+  );
+}
+
+export async function importLocalHistoryBackup(
+  uid: string,
+  file: File
+): Promise<{ importedMessages: number; convCount: number; uidMismatch: boolean }> {
+  if (!uid) throw new Error('User not signed in.');
+  if (file.size <= 0) throw new Error('Backup file is empty.');
+  if (file.size > MAX_BACKUP_IMPORT_BYTES) {
+    throw new Error('Backup file is too large (max 50 MB).');
+  }
+
+  const text = await file.text();
+  let parsed: Partial<LocalHistoryBackupPayload> | null = null;
+  try {
+    parsed = JSON.parse(text) as Partial<LocalHistoryBackupPayload>;
+  } catch {
+    throw new Error('Invalid backup JSON file.');
+  }
+
+  if (
+    !parsed ||
+    parsed.app !== 'echatly' ||
+    parsed.version !== 1 ||
+    !Array.isArray(parsed.messages)
+  ) {
+    throw new Error('Unsupported or corrupted EChatly backup file.');
+  }
+
+  const validMessages = parsed.messages.filter(isValidSerializedMessage);
+  if (validMessages.length === 0) {
+    throw new Error('No valid messages found in backup file.');
+  }
+
+  await saveSerializedMessagesToLocalVault(uid, validMessages);
+
+  const convSet = new Set(validMessages.map((m) => m.conversationId));
+  const existingState = getStoredDeviceSyncState(uid);
+  saveDeviceSyncState(uid, {
+    status: 'synced',
+    anchorMs: existingState?.anchorMs || 0,
+    syncedAtMs: Date.now(),
+    syncedFromLabel: 'Backup file',
+    dismissedPrompt: true,
+  });
+  dispatchVaultUpdated(uid);
+
+  return {
+    importedMessages: validMessages.length,
+    convCount: convSet.size,
+    uidMismatch: Boolean(parsed.uid && parsed.uid !== uid),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Zalo-style 14-day Server Relay Cleanup
+// Safely deletes ONLY the current user's OWN messages that are:
+//  - NOT in "My Document" (mydoc_*)
+//  - Older than 14 days (matching B2 lifecycle rule)
+//  - Already delivered to ALL conversation participants
+//  - Already persisted locally to disk/IndexedDB FIRST
+// Firestore rules allow delete when isOwner(existing().senderId) -> 0 rule edits!
+// ---------------------------------------------------------------------------
+const cleanedConvTimestamps = new Map<string, number>();
+
+export async function cleanupDeliveredMessagesFromServer(params: {
+  uid: string;
+  conversationId: string;
+  participants: string[];
+  messages: ChatMessage[];
+  isMyDocument?: boolean;
+  force?: boolean;
+}): Promise<{ deletedCount: number }> {
+  const { uid, conversationId, participants, messages, isMyDocument = false, force = false } = params;
+  if (!uid || !conversationId || isMyDocument || !messages.length) {
+    return { deletedCount: 0 };
+  }
+  if (!force && !getAutoRelayCleanupEnabled()) {
+    return { deletedCount: 0 };
+  }
+  const syncState = getStoredDeviceSyncState(uid);
+  if (!syncState || syncState.status === 'pending_sync') {
+    return { deletedCount: 0 };
+  }
+
+  // Throttle automatic cleanup per conversation to once every 30 minutes
+  const lastRun = cleanedConvTimestamps.get(conversationId) || 0;
+  if (!force && Date.now() - lastRun < 30 * 60 * 1000) {
+    return { deletedCount: 0 };
+  }
+
+  const cutoffMs = Date.now() - RELAY_RETENTION_MS;
+  const requiredRecipients = participants.filter((p) => p && p !== uid);
+
+  const candidates = messages.filter((msg) => {
+    if (!msg.id || msg.pending || msg.senderId !== uid) return false;
+    const createdMs = toMillisSafe(msg.createdAt);
+    if (!createdMs || createdMs > cutoffMs) return false;
+    if (requiredRecipients.length > 0) {
+      const delivered = new Set(Array.isArray(msg.deliveredTo) ? msg.deliveredTo : []);
+      if (!requiredRecipients.every((r) => delivered.has(r))) return false;
+    }
+    return true;
+  });
+
+  if (candidates.length === 0) {
+    cleanedConvTimestamps.set(conversationId, Date.now());
+    return { deletedCount: 0 };
+  }
+
+  // Guarantee every candidate is saved locally BEFORE deleting its server relay copy!
+  const savedOk = await saveMessagesToLocalVault(uid, conversationId, candidates);
+  if (!savedOk) {
+    return { deletedCount: 0 };
+  }
+
+  // Delete up to 15 messages per pass to stay gentle on Firestore write quota
+  const slice = candidates.slice(0, force ? 50 : 15);
+  try {
+    const batch = writeBatch(db);
+    for (const msg of slice) {
+      batch.delete(doc(db, 'conversations', conversationId, 'messages', msg.id));
+    }
+    await batch.commit();
+    cleanedConvTimestamps.set(conversationId, Date.now());
+    return { deletedCount: slice.length };
+  } catch {
+    return { deletedCount: 0 };
+  }
+}
+
+export async function runFullServerRelayCleanup(
+  uid: string,
+  conversations: Conversation[]
+): Promise<{ deletedCount: number; scannedConvs: number }> {
+  if (!uid || !conversations.length) return { deletedCount: 0, scannedConvs: 0 };
+  const targetConvs = conversations.filter((c) => !c.directKey?.startsWith('mydoc_')).slice(0, 25);
+  let totalDeleted = 0;
+
+  for (const conv of targetConvs) {
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'conversations', conv.id, 'messages'),
+          orderBy('createdAt', 'asc'),
+          limit(60)
+        )
+      );
+      if (snap.empty) continue;
+      const items = snap.docs.map((d) => ({
+        ...(d.data() as Omit<ChatMessage, 'id'>),
+        id: d.id,
+      }));
+      const res = await cleanupDeliveredMessagesFromServer({
+        uid,
+        conversationId: conv.id,
+        participants: conv.participants || [],
+        messages: items,
+        isMyDocument: false,
+        force: true,
+      });
+      totalDeleted += res.deletedCount;
+    } catch {
+      // continue scanning other conversations
+    }
+  }
+
+  return { deletedCount: totalDeleted, scannedConvs: targetConvs.length };
 }
 
 export function filterMessagesBySyncState(

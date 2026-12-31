@@ -145,4 +145,12 @@ contextBridge.exposeInMainWorld('chatlyDesktop', {
   localMediaStats: () => ipcRenderer.invoke('chatly:local-media-stats'),
   localMediaClear: () => ipcRenderer.invoke('chatly:local-media-clear'),
   localMediaOpenFolder: () => ipcRenderer.invoke('chatly:local-media-open-folder'),
+  localMsgSaveBatch: (uid, messages) =>
+    ipcRenderer.invoke('chatly:local-msg-save-batch', uid, messages),
+  localMsgLoadConv: (uid, conversationId) =>
+    ipcRenderer.invoke('chatly:local-msg-load-conv', uid, conversationId),
+  localMsgLoadAll: (uid) => ipcRenderer.invoke('chatly:local-msg-load-all', uid),
+  localMsgStats: (uid) => ipcRenderer.invoke('chatly:local-msg-stats', uid),
+  localMsgClear: (uid) => ipcRenderer.invoke('chatly:local-msg-clear', uid),
+  localMsgOpenFolder: (uid) => ipcRenderer.invoke('chatly:local-msg-open-folder', uid),
 });

@@ -47,6 +47,7 @@ import { GlobalSearchModal } from '../../components/chat/GlobalSearchModal';
 import { DeviceSyncController } from '../../components/sync/DeviceSyncController';
 import { HiddenChatPinModal } from '../../components/common/HiddenChatPinModal';
 import {
+  cleanupDeliveredMessagesFromServer,
   filterMessagesBySyncState,
   getStoredDeviceSyncState,
   loadConversationMessagesFromLocalVault,
@@ -591,22 +592,33 @@ export default function MainChatPage() {
     };
   }, [profile?.uid]);
 
-  // Load synced local history vault for the active conversation
+  // Load synced local history vault for the active conversation (and refresh on backup restore/clear)
   useEffect(() => {
     if (!profile?.uid || !routeConvId || syncState?.status === 'pending_sync') {
       setVaultMessages([]);
       return;
     }
     let cancelled = false;
-    loadConversationMessagesFromLocalVault(profile.uid, routeConvId)
-      .then((rows) => {
-        if (!cancelled) setVaultMessages(rows);
-      })
-      .catch(() => {
-        if (!cancelled) setVaultMessages([]);
-      });
+    const loadVault = () => {
+      loadConversationMessagesFromLocalVault(profile.uid, routeConvId)
+        .then((rows) => {
+          if (!cancelled) setVaultMessages(rows);
+        })
+        .catch(() => {
+          if (!cancelled) setVaultMessages([]);
+        });
+    };
+    loadVault();
+    const onVaultUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ uid?: string }>).detail;
+      if (!detail?.uid || detail.uid === profile.uid) {
+        loadVault();
+      }
+    };
+    window.addEventListener('chatly:local-vault-updated', onVaultUpdated);
     return () => {
       cancelled = true;
+      window.removeEventListener('chatly:local-vault-updated', onVaultUpdated);
     };
   }, [profile?.uid, routeConvId, syncState?.status, syncState?.syncedAtMs]);
 
@@ -625,9 +637,22 @@ export default function MainChatPage() {
       setHasMoreMessages(more);
       setLoadingMessages(false);
 
-      // Persist received/sent messages into local vault when this device is trusted/synced
+      // Persist received/sent messages into local vault when this device is trusted/synced,
+      // then run Zalo-style 14-day server relay cleanup on already-delivered own messages.
       if (syncStateRef.current?.status !== 'pending_sync') {
-        void saveMessagesToLocalVault(profile.uid, routeConvId, items);
+        const conv = conversationsRef.current.find((c) => c.id === routeConvId);
+        const isMyDoc = Boolean(conv?.directKey?.startsWith('mydoc_'));
+        void saveMessagesToLocalVault(profile.uid, routeConvId, items).then((saved) => {
+          if (saved && conv && !isMyDoc) {
+            void cleanupDeliveredMessagesFromServer({
+              uid: profile.uid,
+              conversationId: routeConvId,
+              participants: conv.participants || [],
+              messages: items,
+              isMyDocument: false,
+            });
+          }
+        });
       }
 
       markMessagesReadAndDelivered({
@@ -711,6 +736,23 @@ export default function MainChatPage() {
       });
       setOldestSnap(older.oldestSnap);
       setHasMoreMessages(older.hasMore);
+
+      // Persist scrolled older messages into local vault (and clean expired delivered own copies)
+      if (profile?.uid && syncStateRef.current?.status !== 'pending_sync' && older.messages.length > 0) {
+        const conv = conversationsRef.current.find((c) => c.id === routeConvId);
+        const isMyDoc = Boolean(conv?.directKey?.startsWith('mydoc_'));
+        void saveMessagesToLocalVault(profile.uid, routeConvId, older.messages).then((saved) => {
+          if (saved && conv && !isMyDoc) {
+            void cleanupDeliveredMessagesFromServer({
+              uid: profile.uid,
+              conversationId: routeConvId,
+              participants: conv.participants || [],
+              messages: older.messages,
+              isMyDocument: false,
+            });
+          }
+        });
+      }
     } finally {
       setLoadingOlder(false);
     }

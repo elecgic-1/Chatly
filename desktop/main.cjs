@@ -1101,6 +1101,171 @@ function clearLocalMediaFiles() {
 }
 
 // ---------------------------------------------------------------------------
+// Zalo-style Persistent Local Message Vault (userData/chat-vault/<uidHash>/)
+// Stores chat history as real JSON files per conversation on disk so messages
+// stay permanently on this PC even after the server cleans up old relay copies.
+// ---------------------------------------------------------------------------
+function getSafeVaultHash(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 256) return null;
+  return crypto.createHash('sha256').update(trimmed).digest('hex').slice(0, 40);
+}
+
+function getLocalMsgUserDir(uid) {
+  const uidHash = getSafeVaultHash(uid);
+  if (!uidHash) return null;
+  const dir = path.join(app.getPath('userData'), 'chat-vault', uidHash);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    // ignore mkdir errors
+  }
+  return dir;
+}
+
+function saveLocalMsgBatch(uid, messages) {
+  if (!Array.isArray(messages) || messages.length === 0) return false;
+  const dir = getLocalMsgUserDir(uid);
+  if (!dir) return false;
+
+  const grouped = new Map();
+  for (const msg of messages) {
+    if (!msg || typeof msg !== 'object') continue;
+    const convId = typeof msg.conversationId === 'string' ? msg.conversationId.trim() : '';
+    const msgId = typeof msg.id === 'string' ? msg.id.trim() : '';
+    if (!convId || !msgId) continue;
+    if (!grouped.has(convId)) grouped.set(convId, []);
+    grouped.get(convId).push(msg);
+  }
+  if (grouped.size === 0) return false;
+
+  try {
+    for (const [convId, items] of grouped.entries()) {
+      const convHash = getSafeVaultHash(convId);
+      if (!convHash) continue;
+      const filePath = path.join(dir, `${convHash}.json`);
+      const existing = readJsonFile(filePath, {
+        version: 1,
+        uid,
+        conversationId: convId,
+        messages: {},
+      });
+      const map =
+        existing && existing.messages && typeof existing.messages === 'object'
+          ? existing.messages
+          : {};
+      for (const item of items) {
+        map[item.id] = item;
+      }
+      writeJsonFile(filePath, {
+        version: 1,
+        uid,
+        conversationId: convId,
+        updatedAt: Date.now(),
+        messages: map,
+      });
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function loadLocalMsgConv(uid, conversationId) {
+  const dir = getLocalMsgUserDir(uid);
+  const convHash = getSafeVaultHash(conversationId);
+  if (!dir || !convHash) return [];
+  const filePath = path.join(dir, `${convHash}.json`);
+  try {
+    if (!fs.existsSync(filePath)) return [];
+    const data = readJsonFile(filePath, null);
+    if (!data || !data.messages || typeof data.messages !== 'object') return [];
+    const list = Object.values(data.messages).filter(
+      (m) => m && typeof m === 'object' && typeof m.id === 'string'
+    );
+    list.sort((a, b) => (Number(a.createdAtMs) || 0) - (Number(b.createdAtMs) || 0));
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+function loadLocalMsgAll(uid) {
+  const dir = getLocalMsgUserDir(uid);
+  if (!dir) return [];
+  const all = [];
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const data = readJsonFile(path.join(dir, entry.name), null);
+      if (!data || !data.messages || typeof data.messages !== 'object') continue;
+      for (const msg of Object.values(data.messages)) {
+        if (msg && typeof msg === 'object' && typeof msg.id === 'string') {
+          all.push(msg);
+        }
+      }
+    }
+    all.sort((a, b) => (Number(a.createdAtMs) || 0) - (Number(b.createdAtMs) || 0));
+  } catch {
+    // ignore read errors
+  }
+  return all;
+}
+
+function getLocalMsgStats(uid) {
+  const dir = getLocalMsgUserDir(uid);
+  if (!dir) return { count: 0, convCount: 0, bytes: 0, dir: '' };
+  let count = 0;
+  let convCount = 0;
+  let bytes = 0;
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const fullPath = path.join(dir, entry.name);
+      try {
+        const st = fs.statSync(fullPath);
+        bytes += st.size;
+        const data = readJsonFile(fullPath, null);
+        if (data && data.messages && typeof data.messages === 'object') {
+          const n = Object.keys(data.messages).length;
+          if (n > 0) {
+            count += n;
+            convCount += 1;
+          }
+        }
+      } catch {
+        // ignore unreadable file
+      }
+    }
+  } catch {
+    // ignore missing dir
+  }
+  return { count, convCount, bytes, dir };
+}
+
+function clearLocalMsgVault(uid) {
+  const dir = getLocalMsgUserDir(uid);
+  if (!dir) return { count: 0, convCount: 0, bytes: 0, dir: '' };
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      try {
+        fs.unlinkSync(path.join(dir, entry.name));
+      } catch {
+        // ignore locked files
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return getLocalMsgStats(uid);
+}
+
+// ---------------------------------------------------------------------------
 // Native Desktop Download Manager
 // ---------------------------------------------------------------------------
 function getDefaultDownloadDir() {
@@ -2890,6 +3055,39 @@ function setupIpc() {
     if (!isTrustedIpcSender(event)) return false;
     try {
       const dir = getLocalMediaDir();
+      const err = await shell.openPath(dir);
+      return !err;
+    } catch {
+      return false;
+    }
+  });
+
+  // Zalo-style Persistent Local Message Vault IPC
+  ipcMain.handle('chatly:local-msg-save-batch', (event, uid, messages) => {
+    if (!isTrustedIpcSender(event)) return false;
+    return saveLocalMsgBatch(uid, messages);
+  });
+  ipcMain.handle('chatly:local-msg-load-conv', (event, uid, conversationId) => {
+    if (!isTrustedIpcSender(event)) return [];
+    return loadLocalMsgConv(uid, conversationId);
+  });
+  ipcMain.handle('chatly:local-msg-load-all', (event, uid) => {
+    if (!isTrustedIpcSender(event)) return [];
+    return loadLocalMsgAll(uid);
+  });
+  ipcMain.handle('chatly:local-msg-stats', (event, uid) => {
+    if (!isTrustedIpcSender(event)) return { count: 0, convCount: 0, bytes: 0, dir: '' };
+    return getLocalMsgStats(uid);
+  });
+  ipcMain.handle('chatly:local-msg-clear', (event, uid) => {
+    if (!isTrustedIpcSender(event)) return { count: 0, convCount: 0, bytes: 0, dir: '' };
+    return clearLocalMsgVault(uid);
+  });
+  ipcMain.handle('chatly:local-msg-open-folder', async (event, uid) => {
+    if (!isTrustedIpcSender(event)) return false;
+    try {
+      const dir = getLocalMsgUserDir(uid);
+      if (!dir) return false;
       const err = await shell.openPath(dir);
       return !err;
     } catch {
