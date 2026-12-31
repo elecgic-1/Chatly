@@ -1,0 +1,1194 @@
+import {
+  collection,
+  deleteField,
+  doc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  Timestamp,
+  updateDoc,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import { db } from '../firebase/config';
+import { fetchIceServers } from '../calls/webrtcService';
+import { getCurrentSessionId, getDeviceLabel } from '../users/userService';
+import {
+  getBlobFromLocalMedia,
+  isLocalMediaCacheableUrl,
+  saveBlobToLocalMedia,
+} from '../storage/localMediaCache';
+import type { ChatMessage, Conversation } from '../../types/chatly';
+
+// ---------------------------------------------------------------------------
+// Per-device trust & sync anchor state (stored in localStorage per uid+session)
+// ---------------------------------------------------------------------------
+export type DeviceSyncStatus = 'trusted' | 'pending_sync' | 'synced';
+
+export interface DeviceSyncState {
+  status: DeviceSyncStatus;
+  anchorMs: number;
+  syncedAtMs?: number;
+  syncedFromLabel?: string;
+  dismissedPrompt?: boolean;
+}
+
+export interface SyncSignalPayload {
+  requestId: string;
+  status: 'pending' | 'answered' | 'declined' | 'cancelled';
+  targetSessionId: string;
+  targetLabel: string;
+  pairCode: string;
+  offerSdp?: string;
+  sourceSessionId?: string;
+  sourceLabel?: string;
+  answerSdp?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface SyncProgress {
+  phase: 'idle' | 'creating_offer' | 'waiting_approval' | 'connecting' | 'transferring' | 'done' | 'error' | 'declined' | 'cancelled';
+  percent: number;
+  messageCount: number;
+  mediaCount: number;
+  convCount: number;
+  error?: string;
+  pairCode?: string;
+}
+
+const SYNC_STATE_PREFIX = 'chatly_device_sync_state_';
+const SYNC_DB_NAME = 'echatly_synced_messages_v1';
+const SYNC_STORE_NAME = 'messages';
+const MAX_TRANSFER_MEDIA_ITEM_BYTES = 2 * 1024 * 1024; // 2 MB per blob over P2P
+const MAX_TRANSFER_MEDIA_TOTAL_BYTES = 25 * 1024 * 1024; // 25 MB total media per sync burst
+const MAX_CONVS_TO_SYNC = 30;
+const MAX_MSGS_PER_CONV_TO_SYNC = 150;
+const ICE_GATHER_TIMEOUT_MS = 2800;
+const REQUEST_TIMEOUT_MS = 120 * 1000;
+const CHUNK_CHAR_SIZE = 14_000; // safe WebRTC DataChannel message size across mobile/PC
+
+function getSyncStateStorageKey(uid: string, sessionId = getCurrentSessionId()): string {
+  return `${SYNC_STATE_PREFIX}${uid}_${sessionId}`;
+}
+
+export function getStoredDeviceSyncState(uid: string): DeviceSyncState | null {
+  if (typeof window === 'undefined' || !uid) return null;
+  try {
+    const raw = window.localStorage.getItem(getSyncStateStorageKey(uid));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DeviceSyncState>;
+    if (
+      (parsed.status === 'trusted' ||
+        parsed.status === 'pending_sync' ||
+        parsed.status === 'synced') &&
+      typeof parsed.anchorMs === 'number'
+    ) {
+      return {
+        status: parsed.status,
+        anchorMs: parsed.anchorMs,
+        syncedAtMs: typeof parsed.syncedAtMs === 'number' ? parsed.syncedAtMs : undefined,
+        syncedFromLabel: typeof parsed.syncedFromLabel === 'string' ? parsed.syncedFromLabel : undefined,
+        dismissedPrompt: Boolean(parsed.dismissedPrompt),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveDeviceSyncState(uid: string, state: DeviceSyncState): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    window.localStorage.setItem(getSyncStateStorageKey(uid), JSON.stringify(state));
+  } catch {
+    // ignore quota errors
+  }
+  window.dispatchEvent(
+    new CustomEvent('chatly:device-sync-state-change', { detail: { uid, state } })
+  );
+}
+
+/**
+ * Determine whether this device should start as 'trusted' (first/only device)
+ * or 'pending_sync' (brand-new device joining an account with older active sessions).
+ */
+export async function resolveDeviceSyncState(uid: string): Promise<DeviceSyncState> {
+  const existing = getStoredDeviceSyncState(uid);
+  if (existing) {
+    return existing;
+  }
+
+  const currentSessionId = getCurrentSessionId();
+  let otherActiveSessions = 0;
+
+  try {
+    const snap = await getDocs(query(collection(db, 'users', uid, 'sessions'), limit(30)));
+    const now = Date.now();
+    const staleMs = 45 * 24 * 60 * 60 * 1000; // ignore ghost sessions inactive >45 days
+    for (const d of snap.docs) {
+      if (d.id === currentSessionId) continue;
+      const data = d.data() as { revoked?: boolean; lastActiveAt?: Timestamp };
+      if (data.revoked) continue;
+      const lastMs = data.lastActiveAt?.toMillis?.() || 0;
+      if (lastMs > 0 && now - lastMs > staleMs) continue;
+      otherActiveSessions += 1;
+    }
+  } catch {
+    // On network failure, avoid falsely locking user out of history
+    const fallback: DeviceSyncState = { status: 'trusted', anchorMs: 0 };
+    saveDeviceSyncState(uid, fallback);
+    return fallback;
+  }
+
+  const next: DeviceSyncState =
+    otherActiveSessions > 0
+      ? { status: 'pending_sync', anchorMs: Date.now(), dismissedPrompt: false }
+      : { status: 'trusted', anchorMs: 0 };
+
+  saveDeviceSyncState(uid, next);
+  return next;
+}
+
+export function skipHistorySyncAndStartFresh(uid: string): DeviceSyncState {
+  const existing = getStoredDeviceSyncState(uid);
+  const next: DeviceSyncState = {
+    status: 'synced',
+    anchorMs: existing?.anchorMs || Date.now(),
+    syncedAtMs: Date.now(),
+    dismissedPrompt: true,
+  };
+  saveDeviceSyncState(uid, next);
+  return next;
+}
+
+export function markSyncPromptDismissed(uid: string): void {
+  const existing = getStoredDeviceSyncState(uid);
+  if (!existing) return;
+  saveDeviceSyncState(uid, { ...existing, dismissedPrompt: true });
+}
+
+export function resetDeviceToPendingSync(uid: string): DeviceSyncState {
+  const next: DeviceSyncState = {
+    status: 'pending_sync',
+    anchorMs: Date.now(),
+    dismissedPrompt: false,
+  };
+  saveDeviceSyncState(uid, next);
+  return next;
+}
+
+// ---------------------------------------------------------------------------
+// Timestamp & serialization helpers for synced messages
+// ---------------------------------------------------------------------------
+interface SerializedChatMessage {
+  id: string;
+  conversationId: string;
+  senderId: string;
+  senderName?: string;
+  content: string;
+  type: ChatMessage['type'];
+  attachments?: ChatMessage['attachments'];
+  poll?: ChatMessage['poll'];
+  replyTo?: ChatMessage['replyTo'];
+  reactions?: ChatMessage['reactions'];
+  mentions?: string[];
+  readBy: string[];
+  deliveredTo: string[];
+  deletedFor?: string[];
+  unsent: boolean;
+  forwarded?: boolean;
+  editedAtMs?: number | null;
+  editHistory?: ChatMessage['editHistory'];
+  expiresAtMs?: number | null;
+  viewOnce?: boolean;
+  viewOnceOpenedBy?: string[];
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+function toMillisSafe(val: unknown): number {
+  if (!val) return 0;
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof (val as { toMillis?: () => number }).toMillis === 'function') {
+    try {
+      return (val as { toMillis: () => number }).toMillis();
+    } catch {
+      return 0;
+    }
+  }
+  return 0;
+}
+
+export function serializeMessageForSync(msg: ChatMessage): SerializedChatMessage {
+  const createdMs = toMillisSafe(msg.createdAt) || Date.now();
+  const updatedMs = toMillisSafe(msg.updatedAt) || createdMs;
+  const out: SerializedChatMessage = {
+    id: msg.id,
+    conversationId: msg.conversationId,
+    senderId: msg.senderId,
+    content: msg.content || '',
+    type: msg.type,
+    readBy: Array.isArray(msg.readBy) ? msg.readBy : [],
+    deliveredTo: Array.isArray(msg.deliveredTo) ? msg.deliveredTo : [],
+    unsent: Boolean(msg.unsent),
+    createdAtMs: createdMs,
+    updatedAtMs: updatedMs,
+  };
+  if (msg.senderName) out.senderName = msg.senderName;
+  if (msg.attachments?.length) out.attachments = msg.attachments;
+  if (msg.poll) out.poll = msg.poll;
+  if (msg.replyTo) out.replyTo = msg.replyTo;
+  if (msg.reactions) out.reactions = msg.reactions;
+  if (msg.mentions?.length) out.mentions = msg.mentions;
+  if (msg.deletedFor?.length) out.deletedFor = msg.deletedFor;
+  if (msg.forwarded) out.forwarded = true;
+  if (msg.editedAt) out.editedAtMs = toMillisSafe(msg.editedAt);
+  if (msg.editHistory?.length) out.editHistory = msg.editHistory;
+  if (msg.expiresAt) out.expiresAtMs = toMillisSafe(msg.expiresAt);
+  if (msg.viewOnce) out.viewOnce = true;
+  if (msg.viewOnceOpenedBy?.length) out.viewOnceOpenedBy = msg.viewOnceOpenedBy;
+  return out;
+}
+
+export function deserializeSyncedMessage(raw: SerializedChatMessage): ChatMessage {
+  return {
+    id: raw.id,
+    conversationId: raw.conversationId,
+    senderId: raw.senderId,
+    senderName: raw.senderName,
+    content: raw.content || '',
+    type: raw.type,
+    attachments: raw.attachments,
+    poll: raw.poll,
+    replyTo: raw.replyTo,
+    reactions: raw.reactions,
+    mentions: raw.mentions,
+    readBy: Array.isArray(raw.readBy) ? raw.readBy : [],
+    deliveredTo: Array.isArray(raw.deliveredTo) ? raw.deliveredTo : [],
+    deletedFor: raw.deletedFor,
+    unsent: Boolean(raw.unsent),
+    forwarded: raw.forwarded,
+    editedAt: raw.editedAtMs ? Timestamp.fromMillis(raw.editedAtMs) : null,
+    editHistory: raw.editHistory,
+    expiresAt: raw.expiresAtMs ? Timestamp.fromMillis(raw.expiresAtMs) : null,
+    viewOnce: raw.viewOnce,
+    viewOnceOpenedBy: raw.viewOnceOpenedBy,
+    createdAt: Timestamp.fromMillis(raw.createdAtMs || Date.now()),
+    updatedAt: Timestamp.fromMillis(raw.updatedAtMs || raw.createdAtMs || Date.now()),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// IndexedDB vault for synced / locally cached message history (Mobile + PC)
+// ---------------------------------------------------------------------------
+interface StoredMessageRecord {
+  key: string; // `${uid}:${conversationId}:${messageId}`
+  uid: string;
+  conversationId: string;
+  createdAtMs: number;
+  data: SerializedChatMessage;
+}
+
+let syncDbPromise: Promise<IDBDatabase | null> | null = null;
+
+function openSyncDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (!syncDbPromise) {
+    syncDbPromise = new Promise((resolve) => {
+      try {
+        const req = indexedDB.open(SYNC_DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const idb = req.result;
+          if (!idb.objectStoreNames.contains(SYNC_STORE_NAME)) {
+            const store = idb.createObjectStore(SYNC_STORE_NAME, { keyPath: 'key' });
+            store.createIndex('by_conv', ['uid', 'conversationId'], { unique: false });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => {
+          syncDbPromise = null;
+          resolve(null);
+        };
+      } catch {
+        syncDbPromise = null;
+        resolve(null);
+      }
+    });
+  }
+  return syncDbPromise;
+}
+
+export async function saveMessagesToLocalVault(
+  uid: string,
+  conversationId: string,
+  messages: ChatMessage[]
+): Promise<void> {
+  if (!uid || !conversationId || !messages.length) return;
+  const idb = await openSyncDb();
+  if (!idb) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = idb.transaction(SYNC_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(SYNC_STORE_NAME);
+      for (const msg of messages) {
+        if (msg.pending || !msg.id) continue;
+        const ser = serializeMessageForSync(msg);
+        const rec: StoredMessageRecord = {
+          key: `${uid}:${conversationId}:${msg.id}`,
+          uid,
+          conversationId,
+          createdAtMs: ser.createdAtMs,
+          data: ser,
+        };
+        store.put(rec);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function saveSerializedMessagesToLocalVault(
+  uid: string,
+  messages: SerializedChatMessage[]
+): Promise<void> {
+  if (!uid || !messages.length) return;
+  const idb = await openSyncDb();
+  if (!idb) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = idb.transaction(SYNC_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(SYNC_STORE_NAME);
+      for (const ser of messages) {
+        if (!ser?.id || !ser.conversationId) continue;
+        const rec: StoredMessageRecord = {
+          key: `${uid}:${ser.conversationId}:${ser.id}`,
+          uid,
+          conversationId: ser.conversationId,
+          createdAtMs: ser.createdAtMs || 0,
+          data: ser,
+        };
+        store.put(rec);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function loadConversationMessagesFromLocalVault(
+  uid: string,
+  conversationId: string
+): Promise<ChatMessage[]> {
+  if (!uid || !conversationId) return [];
+  const idb = await openSyncDb();
+  if (!idb) return [];
+  return new Promise((resolve) => {
+    try {
+      const tx = idb.transaction(SYNC_STORE_NAME, 'readonly');
+      const store = tx.objectStore(SYNC_STORE_NAME);
+      const idx = store.index('by_conv');
+      const req = idx.getAll([uid, conversationId]);
+      req.onsuccess = () => {
+        const rows = (req.result as StoredMessageRecord[]) || [];
+        rows.sort((a, b) => a.createdAtMs - b.createdAtMs);
+        resolve(rows.map((r) => deserializeSyncedMessage(r.data)));
+      };
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+async function loadAllMessagesFromLocalVault(uid: string): Promise<SerializedChatMessage[]> {
+  if (!uid) return [];
+  const idb = await openSyncDb();
+  if (!idb) return [];
+  return new Promise((resolve) => {
+    try {
+      const tx = idb.transaction(SYNC_STORE_NAME, 'readonly');
+      const store = tx.objectStore(SYNC_STORE_NAME);
+      const out: SerializedChatMessage[] = [];
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          const val = cursor.value as StoredMessageRecord;
+          if (val?.uid === uid && val.data) {
+            out.push(val.data);
+          }
+          cursor.continue();
+        } else {
+          resolve(out);
+        }
+      };
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+export function filterMessagesBySyncState(
+  messages: ChatMessage[],
+  syncState: DeviceSyncState | null,
+  isMyDocument = false
+): { visible: ChatMessage[]; hiddenOldCount: number } {
+  if (isMyDocument || !syncState || syncState.status !== 'pending_sync') {
+    return { visible: messages, hiddenOldCount: 0 };
+  }
+  const visible: ChatMessage[] = [];
+  let hiddenOldCount = 0;
+  for (const msg of messages) {
+    // Always show optimistic pending messages and messages created at/after login
+    if (msg.pending || !msg.createdAt) {
+      visible.push(msg);
+      continue;
+    }
+    const createdMs = toMillisSafe(msg.createdAt);
+    if (createdMs >= syncState.anchorMs) {
+      visible.push(msg);
+    } else {
+      hiddenOldCount += 1;
+    }
+  }
+  return { visible, hiddenOldCount };
+}
+
+export function mergeMessagesWithLocalVault(
+  liveMessages: ChatMessage[],
+  vaultMessages: ChatMessage[]
+): ChatMessage[] {
+  if (!vaultMessages.length) return liveMessages;
+  const byId = new Map<string, ChatMessage>();
+  for (const m of vaultMessages) {
+    if (m.id) byId.set(m.id, m);
+  }
+  // Live Firestore messages always win for reactions/edits/unsends/read receipts
+  for (const m of liveMessages) {
+    if (m.id) byId.set(m.id, m);
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => toMillisSafe(a.createdAt) - toMillisSafe(b.createdAt)
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Signaling over owner-only users/{uid}/private/info -> settings.syncSignal
+// (Zero firestore.rules changes needed; strictly private to owner!)
+// ---------------------------------------------------------------------------
+export function generatePairCode(): string {
+  const num = Math.floor(100000 + Math.random() * 900000);
+  const str = String(num);
+  return `${str.slice(0, 3)}-${str.slice(3)}`;
+}
+
+export function subscribeSyncSignal(
+  uid: string,
+  onSignal: (signal: SyncSignalPayload | null) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'users', uid, 'private', 'info'),
+    (snap) => {
+      if (!snap.exists()) {
+        onSignal(null);
+        return;
+      }
+      const data = snap.data() as { settings?: { syncSignal?: SyncSignalPayload | null } };
+      const sig = data?.settings?.syncSignal;
+      if (!sig || typeof sig !== 'object' || !sig.requestId || !sig.status) {
+        onSignal(null);
+        return;
+      }
+      // Ignore expired signals older than 3 minutes
+      if (Date.now() - (sig.updatedAtMs || sig.createdAtMs || 0) > 3 * 60 * 1000) {
+        onSignal(null);
+        return;
+      }
+      onSignal(sig);
+    },
+    () => {
+      // Non-fatal: ignore transient permission/network glitches
+    }
+  );
+}
+
+export async function clearSyncSignal(uid: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'users', uid, 'private', 'info'), {
+      'settings.syncSignal': deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // ignore cleanup error
+  }
+}
+
+export async function declineHistorySyncSignal(uid: string, signal: SyncSignalPayload): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'users', uid, 'private', 'info'), {
+      'settings.syncSignal': {
+        ...signal,
+        status: 'declined',
+        offerSdp: '',
+        answerSdp: '',
+        updatedAtMs: Date.now(),
+      },
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // ignore
+  }
+}
+
+async function waitForIceGatheringComplete(pc: RTCPeerConnection, timeoutMs = ICE_GATHER_TIMEOUT_MS): Promise<void> {
+  if (pc.iceGatheringState === 'complete') return;
+  await new Promise<void>((resolve) => {
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      pc.removeEventListener('icegatheringstatechange', onState);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const onState = () => {
+      if (pc.iceGatheringState === 'complete') done();
+    };
+    const timer = window.setTimeout(done, timeoutMs);
+    pc.addEventListener('icegatheringstatechange', onState);
+  });
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function sendChunkedPayload(
+  dc: RTCDataChannel,
+  kind: 'messages_batch' | 'media_item',
+  payloadObj: unknown,
+  onSent?: () => void
+): Promise<void> {
+  const json = JSON.stringify(payloadObj);
+  const transferId = `${kind}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const totalChunks = Math.max(1, Math.ceil(json.length / CHUNK_CHAR_SIZE));
+
+  for (let i = 0; i < totalChunks; i += 1) {
+    // Respect WebRTC DataChannel backpressure across mobile networks
+    while (dc.readyState === 'open' && dc.bufferedAmount > 512 * 1024) {
+      await new Promise((r) => window.setTimeout(r, 40));
+    }
+    if (dc.readyState !== 'open') {
+      throw new Error('Sync connection closed.');
+    }
+    const chunk = json.slice(i * CHUNK_CHAR_SIZE, (i + 1) * CHUNK_CHAR_SIZE);
+    dc.send(
+      JSON.stringify({
+        t: 'chunk',
+        id: transferId,
+        k: kind,
+        i,
+        n: totalChunks,
+        d: chunk,
+      })
+    );
+  }
+  onSent?.();
+}
+
+// ---------------------------------------------------------------------------
+// New Device (Receiver): Start P2P Sync Request
+// ---------------------------------------------------------------------------
+export interface SyncSessionHandle {
+  cancel: () => void;
+  pairCode: string;
+  requestId: string;
+}
+
+export async function startHistorySyncRequest(params: {
+  uid: string;
+  onProgress: (p: SyncProgress) => void;
+}): Promise<SyncSessionHandle> {
+  const { uid, onProgress } = params;
+  const requestId = `sync_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const pairCode = generatePairCode();
+  const targetSessionId = getCurrentSessionId();
+  const targetLabel = getDeviceLabel();
+
+  let closed = false;
+  let pc: RTCPeerConnection | null = null;
+  let unsubSignal: Unsubscribe | null = null;
+  let timeoutTimer: number | null = null;
+  let receivedMessages = 0;
+  let receivedMedia = 0;
+  const seenConvs = new Set<string>();
+  const chunkBuffers = new Map<
+    string,
+    { kind: string; total: number; received: number; parts: Array<string | null> }
+  >();
+
+  const cleanup = (alsoClearSignal = false) => {
+    closed = true;
+    if (timeoutTimer !== null) {
+      window.clearTimeout(timeoutTimer);
+      timeoutTimer = null;
+    }
+    unsubSignal?.();
+    unsubSignal = null;
+    try {
+      pc?.close();
+    } catch {
+      // ignore
+    }
+    pc = null;
+    if (alsoClearSignal) {
+      void clearSyncSignal(uid);
+    }
+  };
+
+  onProgress({ phase: 'creating_offer', percent: 5, messageCount: 0, mediaCount: 0, convCount: 0, pairCode });
+
+  try {
+    const iceServers = await fetchIceServers();
+    if (closed) {
+      return { cancel: () => {}, pairCode, requestId };
+    }
+
+    pc = new RTCPeerConnection({ iceServers });
+    const dc = pc.createDataChannel('echatly-sync', { ordered: true });
+
+    let answeredApplied = false;
+
+    dc.onopen = () => {
+      if (closed) return;
+      onProgress({
+        phase: 'transferring',
+        percent: 25,
+        messageCount: receivedMessages,
+        mediaCount: receivedMedia,
+        convCount: seenConvs.size,
+        pairCode,
+      });
+    };
+
+    dc.onmessage = (event) => {
+      if (closed || typeof event.data !== 'string') return;
+      try {
+        const msg = JSON.parse(event.data) as {
+          t: string;
+          id?: string;
+          k?: string;
+          i?: number;
+          n?: number;
+          d?: string;
+          messageCount?: number;
+          mediaCount?: number;
+          convCount?: number;
+          sourceLabel?: string;
+          pct?: number;
+        };
+
+        if (msg.t === 'done') {
+          const finalMsgCount = msg.messageCount ?? receivedMessages;
+          const finalMediaCount = msg.mediaCount ?? receivedMedia;
+          const finalConvCount = msg.convCount ?? seenConvs.size;
+          const existing = getStoredDeviceSyncState(uid);
+          saveDeviceSyncState(uid, {
+            status: 'synced',
+            anchorMs: existing?.anchorMs || 0,
+            syncedAtMs: Date.now(),
+            syncedFromLabel: msg.sourceLabel || undefined,
+            dismissedPrompt: true,
+          });
+          onProgress({
+            phase: 'done',
+            percent: 100,
+            messageCount: finalMsgCount,
+            mediaCount: finalMediaCount,
+            convCount: finalConvCount,
+            pairCode,
+          });
+          cleanup(true);
+          return;
+        }
+
+        if (msg.t === 'progress' && typeof msg.pct === 'number') {
+          onProgress({
+            phase: 'transferring',
+            percent: Math.min(98, Math.max(25, Math.round(msg.pct))),
+            messageCount: receivedMessages,
+            mediaCount: receivedMedia,
+            convCount: seenConvs.size,
+            pairCode,
+          });
+          return;
+        }
+
+        if (msg.t === 'chunk' && msg.id && msg.k && typeof msg.i === 'number' && typeof msg.n === 'number' && typeof msg.d === 'string') {
+          let buf = chunkBuffers.get(msg.id);
+          if (!buf) {
+            buf = { kind: msg.k, total: msg.n, received: 0, parts: new Array(msg.n).fill(null) };
+            chunkBuffers.set(msg.id, buf);
+          }
+          if (buf.parts[msg.i] === null) {
+            buf.received += 1;
+          }
+          buf.parts[msg.i] = msg.d;
+          if (buf.received >= buf.total) {
+            const joined = buf.parts.map((p) => p || '').join('');
+            chunkBuffers.delete(msg.id);
+            const parsed = JSON.parse(joined);
+
+            if (buf.kind === 'messages_batch' && Array.isArray(parsed)) {
+              const items = parsed as SerializedChatMessage[];
+              for (const item of items) {
+                if (item.conversationId) seenConvs.add(item.conversationId);
+              }
+              receivedMessages += items.length;
+              void saveSerializedMessagesToLocalVault(uid, items);
+              onProgress({
+                phase: 'transferring',
+                percent: Math.min(95, 25 + Math.round(Math.min(60, receivedMessages / 8))),
+                messageCount: receivedMessages,
+                mediaCount: receivedMedia,
+                convCount: seenConvs.size,
+                pairCode,
+              });
+            } else if (buf.kind === 'media_item' && parsed?.url && parsed?.b64) {
+              const bytes = new Uint8Array(base64ToUint8(String(parsed.b64)));
+              const mime = String(parsed.mimeType || 'application/octet-stream');
+              const blob = new Blob([bytes], { type: mime });
+              receivedMedia += 1;
+              void saveBlobToLocalMedia(String(parsed.url), blob, mime);
+              onProgress({
+                phase: 'transferring',
+                percent: Math.min(97, 70 + Math.round(Math.min(25, receivedMedia * 1.5))),
+                messageCount: receivedMessages,
+                mediaCount: receivedMedia,
+                convCount: seenConvs.size,
+                pairCode,
+              });
+            }
+          }
+        }
+      } catch {
+        // ignore malformed chunk
+      }
+    };
+
+    dc.onerror = () => {
+      if (closed) return;
+      onProgress({
+        phase: 'error',
+        percent: 0,
+        messageCount: receivedMessages,
+        mediaCount: receivedMedia,
+        convCount: seenConvs.size,
+        error: 'Connection interrupted.',
+        pairCode,
+      });
+      cleanup(true);
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (closed || !pc) return;
+      if (pc.connectionState === 'failed') {
+        onProgress({
+          phase: 'error',
+          percent: 0,
+          messageCount: receivedMessages,
+          mediaCount: receivedMedia,
+          convCount: seenConvs.size,
+          error: 'Could not establish peer-to-peer connection.',
+          pairCode,
+        });
+        cleanup(true);
+      }
+    };
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await waitForIceGatheringComplete(pc);
+    if (closed) {
+      cleanup(false);
+      return { cancel: () => {}, pairCode, requestId };
+    }
+
+    const offerSdp = pc.localDescription?.sdp || offer.sdp || '';
+    const signal: SyncSignalPayload = {
+      requestId,
+      status: 'pending',
+      targetSessionId,
+      targetLabel,
+      pairCode,
+      offerSdp,
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
+
+    await updateDoc(doc(db, 'users', uid, 'private', 'info'), {
+      'settings.syncSignal': signal,
+      updatedAt: serverTimestamp(),
+    });
+
+    onProgress({
+      phase: 'waiting_approval',
+      percent: 12,
+      messageCount: 0,
+      mediaCount: 0,
+      convCount: 0,
+      pairCode,
+    });
+
+    timeoutTimer = window.setTimeout(() => {
+      if (closed) return;
+      onProgress({
+        phase: 'error',
+        percent: 0,
+        messageCount: receivedMessages,
+        mediaCount: receivedMedia,
+        convCount: seenConvs.size,
+        error: 'Timed out waiting for your other device.',
+        pairCode,
+      });
+      cleanup(true);
+    }, REQUEST_TIMEOUT_MS);
+
+    unsubSignal = subscribeSyncSignal(uid, async (nextSig) => {
+      if (closed || !nextSig || nextSig.requestId !== requestId) return;
+      if (nextSig.status === 'declined') {
+        onProgress({
+          phase: 'declined',
+          percent: 0,
+          messageCount: 0,
+          mediaCount: 0,
+          convCount: 0,
+          pairCode,
+        });
+        cleanup(true);
+        return;
+      }
+      if (nextSig.status === 'cancelled') {
+        onProgress({
+          phase: 'cancelled',
+          percent: 0,
+          messageCount: 0,
+          mediaCount: 0,
+          convCount: 0,
+          pairCode,
+        });
+        cleanup(false);
+        return;
+      }
+      if (nextSig.status === 'answered' && nextSig.answerSdp && !answeredApplied && pc) {
+        answeredApplied = true;
+        onProgress({
+          phase: 'connecting',
+          percent: 20,
+          messageCount: 0,
+          mediaCount: 0,
+          convCount: 0,
+          pairCode,
+        });
+        try {
+          await pc.setRemoteDescription({ type: 'answer', sdp: nextSig.answerSdp });
+        } catch {
+          onProgress({
+            phase: 'error',
+            percent: 0,
+            messageCount: 0,
+            mediaCount: 0,
+            convCount: 0,
+            error: 'Handshake failed.',
+            pairCode,
+          });
+          cleanup(true);
+        }
+      }
+    });
+  } catch (err) {
+    onProgress({
+      phase: 'error',
+      percent: 0,
+      messageCount: 0,
+      mediaCount: 0,
+      convCount: 0,
+      error: (err as Error)?.message || 'Sync request failed.',
+      pairCode,
+    });
+    cleanup(true);
+  }
+
+  return {
+    pairCode,
+    requestId,
+    cancel: () => {
+      onProgress({
+        phase: 'cancelled',
+        percent: 0,
+        messageCount: receivedMessages,
+        mediaCount: receivedMedia,
+        convCount: seenConvs.size,
+        pairCode,
+      });
+      cleanup(true);
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Old Trusted Device (Sender): Approve & Stream History + Local Media P2P
+// ---------------------------------------------------------------------------
+export async function approveAndStreamHistorySync(params: {
+  uid: string;
+  signal: SyncSignalPayload;
+  conversations: Conversation[];
+  onProgress: (p: SyncProgress) => void;
+}): Promise<() => void> {
+  const { uid, signal, conversations, onProgress } = params;
+  let closed = false;
+  let pc: RTCPeerConnection | null = null;
+
+  const cleanup = () => {
+    closed = true;
+    try {
+      pc?.close();
+    } catch {
+      // ignore
+    }
+    pc = null;
+  };
+
+  onProgress({
+    phase: 'connecting',
+    percent: 10,
+    messageCount: 0,
+    mediaCount: 0,
+    convCount: 0,
+    pairCode: signal.pairCode,
+  });
+
+  try {
+    const iceServers = await fetchIceServers();
+    if (closed) return cleanup;
+
+    pc = new RTCPeerConnection({ iceServers });
+
+    pc.ondatachannel = (ev) => {
+      const dc = ev.channel;
+      dc.onopen = async () => {
+        if (closed) return;
+        try {
+          // 1. Gather messages from BOTH local vault AND Firestore recent conversations (skip My Document)
+          const byKey = new Map<string, SerializedChatMessage>();
+          const convIds = conversations
+            .filter((c) => !c.directKey?.startsWith('mydoc_'))
+            .slice(0, MAX_CONVS_TO_SYNC)
+            .map((c) => c.id);
+
+          const vaultItems = await loadAllMessagesFromLocalVault(uid);
+          for (const item of vaultItems) {
+            if (!item.conversationId || !item.id) continue;
+            byKey.set(`${item.conversationId}:${item.id}`, item);
+          }
+
+          onProgress({
+            phase: 'transferring',
+            percent: 20,
+            messageCount: byKey.size,
+            mediaCount: 0,
+            convCount: convIds.length,
+            pairCode: signal.pairCode,
+          });
+
+          for (const convId of convIds) {
+            if (closed) return;
+            try {
+              const snap = await getDocs(
+                query(
+                  collection(db, 'conversations', convId, 'messages'),
+                  orderBy('createdAt', 'desc'),
+                  limit(MAX_MSGS_PER_CONV_TO_SYNC)
+                )
+              );
+              for (const d of snap.docs) {
+                const msg = { ...(d.data() as Omit<ChatMessage, 'id'>), id: d.id };
+                byKey.set(`${convId}:${d.id}`, serializeMessageForSync(msg));
+              }
+            } catch {
+              // continue with vault items if one conv fails
+            }
+          }
+
+          const allMessages = Array.from(byKey.values()).sort(
+            (a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0)
+          );
+          const sentConvIds = new Set(allMessages.map((m) => m.conversationId));
+
+          // 2. Stream messages in small batches (50 msgs/batch)
+          const BATCH_SIZE = 50;
+          let sentMessages = 0;
+          for (let i = 0; i < allMessages.length; i += BATCH_SIZE) {
+            if (closed) return;
+            const batch = allMessages.slice(i, i + BATCH_SIZE);
+            await sendChunkedPayload(dc, 'messages_batch', batch);
+            sentMessages += batch.length;
+            const pct = 25 + Math.round((sentMessages / Math.max(1, allMessages.length)) * 45);
+            dc.send(JSON.stringify({ t: 'progress', pct }));
+            onProgress({
+              phase: 'transferring',
+              percent: pct,
+              messageCount: sentMessages,
+              mediaCount: 0,
+              convCount: sentConvIds.size,
+              pairCode: signal.pairCode,
+            });
+          }
+
+          // 3. Stream recent cached local media blobs (newest first, <=2MB each, <=25MB total)
+          //    so even files already expired on the 10 GB server transfer P2P to the new device!
+          const candidateUrls: string[] = [];
+          const seenUrl = new Set<string>();
+          for (let i = allMessages.length - 1; i >= 0; i -= 1) {
+            const msg = allMessages[i];
+            if (!msg.attachments?.length) continue;
+            for (const att of msg.attachments) {
+              if (!att.url || seenUrl.has(att.url)) continue;
+              if (!isLocalMediaCacheableUrl(att.url)) continue;
+              if (att.url.startsWith('/api/storage/file/documents/')) continue; // My Doc exempt
+              seenUrl.add(att.url);
+              candidateUrls.push(att.url);
+            }
+          }
+
+          let transferredMedia = 0;
+          let transferredBytes = 0;
+          for (const url of candidateUrls) {
+            if (closed || transferredBytes >= MAX_TRANSFER_MEDIA_TOTAL_BYTES) break;
+            try {
+              const blob = await getBlobFromLocalMedia(url);
+              if (!blob || blob.size <= 0 || blob.size > MAX_TRANSFER_MEDIA_ITEM_BYTES) continue;
+              if (transferredBytes + blob.size > MAX_TRANSFER_MEDIA_TOTAL_BYTES) continue;
+              const bytes = new Uint8Array(await blob.arrayBuffer());
+              const b64 = uint8ToBase64(bytes);
+              await sendChunkedPayload(dc, 'media_item', {
+                url,
+                mimeType: blob.type || 'application/octet-stream',
+                b64,
+              });
+              transferredMedia += 1;
+              transferredBytes += blob.size;
+              const pct = 70 + Math.round((transferredBytes / MAX_TRANSFER_MEDIA_TOTAL_BYTES) * 25);
+              onProgress({
+                phase: 'transferring',
+                percent: Math.min(96, pct),
+                messageCount: sentMessages,
+                mediaCount: transferredMedia,
+                convCount: sentConvIds.size,
+                pairCode: signal.pairCode,
+              });
+            } catch {
+              // skip unreadable blob
+            }
+          }
+
+          // 4. Signal completion
+          dc.send(
+            JSON.stringify({
+              t: 'done',
+              messageCount: sentMessages,
+              mediaCount: transferredMedia,
+              convCount: sentConvIds.size,
+              sourceLabel: getDeviceLabel(),
+            })
+          );
+
+          onProgress({
+            phase: 'done',
+            percent: 100,
+            messageCount: sentMessages,
+            mediaCount: transferredMedia,
+            convCount: sentConvIds.size,
+            pairCode: signal.pairCode,
+          });
+
+          // Give channel a moment to flush final frame before closing
+          window.setTimeout(() => {
+            cleanup();
+          }, 800);
+        } catch (err) {
+          onProgress({
+            phase: 'error',
+            percent: 0,
+            messageCount: 0,
+            mediaCount: 0,
+            convCount: 0,
+            error: (err as Error)?.message || 'Failed to stream history.',
+            pairCode: signal.pairCode,
+          });
+          cleanup();
+        }
+      };
+    };
+
+    await pc.setRemoteDescription({ type: 'offer', sdp: signal.offerSdp || '' });
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    await waitForIceGatheringComplete(pc);
+    if (closed) {
+      cleanup();
+      return cleanup;
+    }
+
+    await updateDoc(doc(db, 'users', uid, 'private', 'info'), {
+      'settings.syncSignal': {
+        ...signal,
+        status: 'answered',
+        sourceSessionId: getCurrentSessionId(),
+        sourceLabel: getDeviceLabel(),
+        answerSdp: pc.localDescription?.sdp || answer.sdp || '',
+        updatedAtMs: Date.now(),
+      },
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    onProgress({
+      phase: 'error',
+      percent: 0,
+      messageCount: 0,
+      mediaCount: 0,
+      convCount: 0,
+      error: (err as Error)?.message || 'Could not approve sync request.',
+      pairCode: signal.pairCode,
+    });
+    cleanup();
+  }
+
+  return cleanup;
+}

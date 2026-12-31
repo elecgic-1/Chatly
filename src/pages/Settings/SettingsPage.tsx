@@ -45,6 +45,13 @@ import {
   type LocalMediaStats,
 } from '../../services/storage/localMediaCache';
 import { clearResolvedMediaMemoryCache } from '../../services/storage/firestoreFileStore';
+import {
+  getStoredDeviceSyncState,
+  resolveDeviceSyncState,
+  type DeviceSyncState,
+} from '../../services/sync/deviceSyncService';
+import { DeviceSyncController } from '../../components/sync/DeviceSyncController';
+import { subscribeUserConversations } from '../../services/conversations/conversationService';
 import { ChatlyLogo } from '../../components/common/ChatlyLogo';
 import {
   evaluateDesktopUpdateStatus,
@@ -82,6 +89,7 @@ import {
 import type {
   AdminAppConfig,
   AppLanguage,
+  Conversation,
   DeviceSessionRecord,
   ThemeMode,
   UserSettings,
@@ -172,6 +180,11 @@ export default function SettingsPage() {
   );
   const [localMediaStats, setLocalMediaStats] = useState<LocalMediaStats | null>(null);
   const [clearingLocalMedia, setClearingLocalMedia] = useState(false);
+  const [syncState, setSyncState] = useState<DeviceSyncState | null>(() =>
+    profile?.uid ? getStoredDeviceSyncState(profile.uid) : null
+  );
+  const [syncConversations, setSyncConversations] = useState<Conversation[]>([]);
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
 
   // Permanent account deletion modal state
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
@@ -288,6 +301,29 @@ export default function SettingsPage() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!profile?.uid) return;
+    let cancelled = false;
+    resolveDeviceSyncState(profile.uid).then((st) => {
+      if (!cancelled) setSyncState(st);
+    });
+    const unsubConvs = subscribeUserConversations(profile.uid, (list) => {
+      if (!cancelled) setSyncConversations(list);
+    });
+    const onSyncEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ uid?: string; state?: DeviceSyncState }>).detail;
+      if (detail?.uid === profile.uid && detail.state) {
+        setSyncState(detail.state);
+      }
+    };
+    window.addEventListener('chatly:device-sync-state-change', onSyncEvent);
+    return () => {
+      cancelled = true;
+      unsubConvs();
+      window.removeEventListener('chatly:device-sync-state-change', onSyncEvent);
+    };
+  }, [profile?.uid]);
 
   const currentSessionId = getCurrentSessionId();
 
@@ -1487,6 +1523,56 @@ export default function SettingsPage() {
             </button>
           </div>
 
+          {/* Multi-device History Sync (Zalo-style) */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-[#EFEFEC] dark:border-[#242421]">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <RefreshCw className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA] shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-[#141413] dark:text-[#F5F4F0]">
+                  {isVi ? 'Đồng bộ lịch sử giữa các thiết bị' : 'Multi-device history sync'}
+                </p>
+                <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92]">
+                  {isVi
+                    ? 'Thiết bị mới sẽ không có tin nhắn cũ cho tới khi đồng bộ trực tiếp (P2P) từ máy cũ. Riêng "Tài liệu của tôi" luôn xem được ngay.'
+                    : 'New devices hide old chat history until synced directly (P2P) from an older device. "My Document" is always available.'}
+                </p>
+                {syncState && (
+                  <p
+                    className={`text-[11px] font-medium mt-1 ${
+                      syncState.status === 'pending_sync'
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                    }`}
+                  >
+                    {syncState.status === 'pending_sync'
+                      ? isVi
+                        ? 'Trạng thái: Chưa đồng bộ lịch sử cũ'
+                        : 'Status: Old history not synced yet'
+                      : syncState.status === 'synced'
+                        ? isVi
+                          ? syncState.syncedFromLabel
+                            ? `Trạng thái: Đã đồng bộ từ ${syncState.syncedFromLabel}`
+                            : 'Trạng thái: Đã đồng bộ'
+                          : syncState.syncedFromLabel
+                            ? `Status: Synced from ${syncState.syncedFromLabel}`
+                            : 'Status: Synced'
+                        : isVi
+                          ? 'Trạng thái: Thiết bị gốc (đã tin cậy)'
+                          : 'Status: Trusted device'}
+                  </p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSyncModalOpen(true)}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#DFDFDA] dark:border-[#2C2C28] bg-[#F7F7F5] dark:bg-[#0C0C0B] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] text-xs font-semibold text-[#141413] dark:text-[#F5F4F0] transition-colors cursor-pointer shrink-0"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
+              <span>{isVi ? 'Đồng bộ từ máy cũ' : 'Sync from old device'}</span>
+            </button>
+          </div>
+
           {/* Zalo-style Local Media Storage */}
           <div className="space-y-3 pt-3 border-t border-[#EFEFEC] dark:border-[#242421]">
             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
@@ -1861,6 +1947,16 @@ export default function SettingsPage() {
           open={quickRepliesOpen}
           uid={profile.uid}
           onClose={() => setQuickRepliesOpen(false)}
+        />
+      )}
+      {profile?.uid && (
+        <DeviceSyncController
+          uid={profile.uid}
+          conversations={syncConversations}
+          syncState={syncState}
+          forceOpenRequestModal={syncModalOpen}
+          onRequestModalClose={() => setSyncModalOpen(false)}
+          onSyncStateUpdated={(next) => setSyncState(next)}
         />
       )}
     </div>

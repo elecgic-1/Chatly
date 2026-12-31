@@ -22,6 +22,7 @@ import {
   ChevronLeft,
   ChevronRight,
   MessageSquareText,
+  RefreshCw,
 } from 'lucide-react';
 import { db } from '../../services/firebase/config';
 import { useAuth } from '../../contexts/AuthContext';
@@ -43,7 +44,17 @@ import { StatusNoteModal } from '../../components/chat/StatusNoteModal';
 import { ForwardModal } from '../../components/chat/ForwardModal';
 import { ReportUserModal } from '../../components/chat/ReportUserModal';
 import { GlobalSearchModal } from '../../components/chat/GlobalSearchModal';
+import { DeviceSyncController } from '../../components/sync/DeviceSyncController';
 import { HiddenChatPinModal } from '../../components/common/HiddenChatPinModal';
+import {
+  filterMessagesBySyncState,
+  getStoredDeviceSyncState,
+  loadConversationMessagesFromLocalVault,
+  mergeMessagesWithLocalVault,
+  resolveDeviceSyncState,
+  saveMessagesToLocalVault,
+  type DeviceSyncState,
+} from '../../services/sync/deviceSyncService';
 import {
   getOrCreateDirectConversation,
   subscribeConversationMembers,
@@ -153,6 +164,13 @@ export default function MainChatPage() {
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [typingUsers, setTypingUsers] = useState<TypingState[]>([]);
+  const [syncState, setSyncState] = useState<DeviceSyncState | null>(() =>
+    profile?.uid ? getStoredDeviceSyncState(profile.uid) : null
+  );
+  const [forceOpenSyncModal, setForceOpenSyncModal] = useState(false);
+  const [vaultMessages, setVaultMessages] = useState<ChatMessage[]>([]);
+  const syncStateRef = useRef<DeviceSyncState | null>(syncState);
+  syncStateRef.current = syncState;
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     getStoredSidebarCollapsed()
@@ -553,6 +571,45 @@ export default function MainChatPage() {
     });
   }, [activeConversation?.id, activeConversation?.participants.join(','), profile?.uid]);
 
+  // Initialize Zalo-style device trust & sync state + listen for updates
+  useEffect(() => {
+    if (!profile?.uid) return;
+    let cancelled = false;
+    resolveDeviceSyncState(profile.uid).then((st) => {
+      if (!cancelled) setSyncState(st);
+    });
+    const onSyncEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ uid?: string; state?: DeviceSyncState }>).detail;
+      if (detail?.uid === profile.uid && detail.state) {
+        setSyncState(detail.state);
+      }
+    };
+    window.addEventListener('chatly:device-sync-state-change', onSyncEvent);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('chatly:device-sync-state-change', onSyncEvent);
+    };
+  }, [profile?.uid]);
+
+  // Load synced local history vault for the active conversation
+  useEffect(() => {
+    if (!profile?.uid || !routeConvId || syncState?.status === 'pending_sync') {
+      setVaultMessages([]);
+      return;
+    }
+    let cancelled = false;
+    loadConversationMessagesFromLocalVault(profile.uid, routeConvId)
+      .then((rows) => {
+        if (!cancelled) setVaultMessages(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setVaultMessages([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [profile?.uid, routeConvId, syncState?.status, syncState?.syncedAtMs]);
+
   // Subscribe to active conversation messages, members, and typing states
   useEffect(() => {
     if (!routeConvId || !profile) {
@@ -567,6 +624,11 @@ export default function MainChatPage() {
       setOldestSnap(oldest);
       setHasMoreMessages(more);
       setLoadingMessages(false);
+
+      // Persist received/sent messages into local vault when this device is trusted/synced
+      if (syncStateRef.current?.status !== 'pending_sync') {
+        void saveMessagesToLocalVault(profile.uid, routeConvId, items);
+      }
 
       markMessagesReadAndDelivered({
         conversationId: routeConvId,
@@ -586,6 +648,36 @@ export default function MainChatPage() {
     };
   }, [routeConvId, profile?.uid, profile?.privacyReadReceipts]);
 
+  const isPendingSync = syncState?.status === 'pending_sync';
+
+  const displayConversations = useMemo(() => {
+    if (!isPendingSync || !syncState) return conversations;
+    return conversations.map((c) => {
+      if (c.directKey?.startsWith('mydoc_')) return c;
+      const lastMs = c.lastMessageAt?.toMillis?.() || 0;
+      if (lastMs > 0 && lastMs < syncState.anchorMs) {
+        return {
+          ...c,
+          lastMessageText:
+            language === 'vi'
+              ? 'Chưa đồng bộ lịch sử trên thiết bị này'
+              : 'History not synced on this device',
+          lastMessageType: 'text',
+        };
+      }
+      return c;
+    });
+  }, [conversations, isPendingSync, syncState, language]);
+
+  const { visible: displayedMessages, hiddenOldCount } = useMemo(() => {
+    const isMyDoc = Boolean(activeConversation?.directKey?.startsWith('mydoc_'));
+    if (isPendingSync && !isMyDoc) {
+      return filterMessagesBySyncState(messages, syncState, false);
+    }
+    const merged = mergeMessagesWithLocalVault(messages, vaultMessages);
+    return { visible: merged, hiddenOldCount: 0 };
+  }, [messages, vaultMessages, syncState, isPendingSync, activeConversation?.directKey]);
+
   if (!profile) return null;
 
   const partner = partnerUid ? profilesMap[partnerUid] || null : null;
@@ -599,7 +691,7 @@ export default function MainChatPage() {
     (u) => u.uid !== profile.uid && canSeePresence(u, friendIds.has(u.uid))
   ).length;
   const groupCount = conversations.filter((c) => c.type === 'group' && !hiddenMap[c.id]).length;
-  const recentConversations = conversations.filter((c) => !hiddenMap[c.id]).slice(0, 3);
+  const recentConversations = displayConversations.filter((c) => !hiddenMap[c.id]).slice(0, 3);
   const isActiveConversationLocked = Boolean(
     activeConversation &&
       hiddenMap[activeConversation.id] &&
@@ -892,7 +984,7 @@ export default function MainChatPage() {
           <div className="flex-1 min-h-0 flex">
             <ChatSidebar
               currentUser={profile}
-              conversations={conversations}
+              conversations={displayConversations}
               profilesMap={profilesMap}
               unreadMap={unreadMap}
               pinnedMap={pinnedMap}
@@ -1071,14 +1163,39 @@ export default function MainChatPage() {
               </button>
             </div>
           ) : activeConversation ? (
+            <div className="flex-1 min-h-0 flex flex-col">
+              {isPendingSync && !activeConversation.directKey?.startsWith('mydoc_') && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-[#2563EB]/8 dark:bg-[#2563EB]/14 border-b border-[#2563EB]/20 text-xs text-[#141413] dark:text-[#F5F4F0] shrink-0">
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <RefreshCw className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
+                    <span className="truncate">
+                      {hiddenOldCount > 0
+                        ? language === 'vi'
+                          ? `Có ${hiddenOldCount} tin nhắn cũ chưa đồng bộ trên thiết bị này.`
+                          : `${hiddenOldCount} older messages are hidden until synced.`
+                        : language === 'vi'
+                          ? 'Thiết bị mới chưa đồng bộ lịch sử tin nhắn cũ.'
+                          : 'Older chat history is not synced on this device yet.'}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setForceOpenSyncModal(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold cursor-pointer shrink-0"
+                  >
+                    {language === 'vi' ? 'Đồng bộ ngay' : 'Sync now'}
+                  </button>
+                </div>
+              )}
+              <div className="flex-1 min-h-0 flex">
             <ChatWindow
               conversation={activeConversation}
               currentUser={profile}
               partner={partner}
               profilesMap={profilesMap}
-              messages={messages}
+              messages={displayedMessages}
               loadingMessages={loadingMessages}
-              hasMoreMessages={hasMoreMessages}
+              hasMoreMessages={isPendingSync ? false : hasMoreMessages}
               loadingOlder={loadingOlder}
               typingUsers={typingUsers}
               isBlocked={isBlocked}
@@ -1179,6 +1296,8 @@ export default function MainChatPage() {
               }
               onConsumedDroppedFiles={() => setPendingDrop(null)}
             />
+              </div>
+            </div>
           ) : (
             <div className="flex-1 overflow-y-auto chat-canvas-bg p-8 xl:p-12 flex items-center justify-center">
               <div className="w-full max-w-2xl space-y-8 animate-chatly-in">
@@ -1566,11 +1685,20 @@ export default function MainChatPage() {
       <GlobalSearchModal
         open={showGlobalSearch}
         currentUid={profile.uid}
-        conversations={conversations}
+        conversations={isPendingSync ? [] : conversations}
         profilesMap={profilesMap}
         hiddenMap={hiddenMap}
         onSelectResult={(convId) => navigate(`/chat/${convId}`)}
         onClose={() => setShowGlobalSearch(false)}
+      />
+
+      <DeviceSyncController
+        uid={profile.uid}
+        conversations={conversations}
+        syncState={syncState}
+        forceOpenRequestModal={forceOpenSyncModal}
+        onRequestModalClose={() => setForceOpenSyncModal(false)}
+        onSyncStateUpdated={(next) => setSyncState(next)}
       />
 
       {/* Lightbox Image & Video Preview */}
