@@ -8,6 +8,11 @@ import {
   setDoc,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
+import {
+  getBlobFromLocalMedia,
+  isLocalMediaCacheableUrl,
+  saveBlobToLocalMedia,
+} from './localMediaCache';
 
 export const FS_FILE_PREFIX = 'fsfile://';
 const CHUNK_BINARY_BYTES = 480_000; // ~640KB base64, safely under Firestore 1MB doc limit
@@ -16,8 +21,37 @@ export const MAX_FIRESTORE_FILE_BYTES = 12 * 1024 * 1024; // 12 MB (up to 26 chu
 const resolvedUrlCache = new Map<string, string>();
 const inFlightCache = new Map<string, Promise<string | null>>();
 
+export function warmLocalMediaCache(url: string, blob: Blob, mimeType?: string): void {
+  if (!url || !blob || !isLocalMediaCacheableUrl(url)) return;
+  try {
+    if (!resolvedUrlCache.has(url)) {
+      const blobUrl = URL.createObjectURL(blob);
+      resolvedUrlCache.set(url, blobUrl);
+    }
+  } catch {
+    // ignore createObjectURL errors
+  }
+  void saveBlobToLocalMedia(url, blob, mimeType || blob.type);
+}
+
+export function clearResolvedMediaMemoryCache(): void {
+  for (const blobUrl of resolvedUrlCache.values()) {
+    try {
+      URL.revokeObjectURL(blobUrl);
+    } catch {
+      // ignore
+    }
+  }
+  resolvedUrlCache.clear();
+  inFlightCache.clear();
+}
+
 export function isFirestoreFileUrl(url?: string | null): boolean {
   return Boolean(url && url.startsWith(FS_FILE_PREFIX));
+}
+
+export function isStoredVaultUrl(url?: string | null): boolean {
+  return isFirestoreFileUrl(url) || isLocalMediaCacheableUrl(url);
 }
 
 export function getFirestoreFileId(url: string): string {
@@ -107,11 +141,10 @@ export async function uploadFileToFirestore(params: {
     onProgress?.(Math.min(99, Math.round(((i + 1) / chunkCount) * 95) + 4));
   }
 
-  // Warm the local cache immediately so sender sees the image/avatar with zero flicker
+  // Warm both memory cache and persistent local media vault immediately
   const localBlob = new Blob([bytes], { type: cleanMime });
-  const localUrl = URL.createObjectURL(localBlob);
   const refUrl = `${FS_FILE_PREFIX}${fileId}`;
-  resolvedUrlCache.set(refUrl, localUrl);
+  warmLocalMediaCache(refUrl, localBlob, cleanMime);
 
   onProgress?.(100);
   return {
@@ -124,7 +157,7 @@ export async function uploadFileToFirestore(params: {
 
 export async function resolveStoredMediaUrl(url?: string | null): Promise<string | null> {
   if (!url) return null;
-  if (!isFirestoreFileUrl(url)) return url;
+  if (!isStoredVaultUrl(url)) return url;
 
   const cached = resolvedUrlCache.get(url);
   if (cached) return cached;
@@ -134,6 +167,36 @@ export async function resolveStoredMediaUrl(url?: string | null): Promise<string
 
   const promise = (async () => {
     try {
+      // 1. Check Zalo-style persistent local media vault first (survives server expiry!)
+      const localBlob = await getBlobFromLocalMedia(url);
+      if (localBlob && localBlob.size > 0) {
+        const blobUrl = URL.createObjectURL(localBlob);
+        resolvedUrlCache.set(url, blobUrl);
+        return blobUrl;
+      }
+
+      // 2. If it's a Backblaze B2 / server-proxied file, fetch once & persist locally
+      if (!isFirestoreFileUrl(url)) {
+        const resp = await fetch(url);
+        if (!resp.ok) {
+          return null;
+        }
+        const blob = await resp.blob();
+        if (!blob || blob.size <= 0) {
+          return null;
+        }
+        const contentType = resp.headers.get('content-type') || blob.type || 'application/octet-stream';
+        const typedBlob =
+          blob.type && blob.type !== 'application/octet-stream'
+            ? blob
+            : new Blob([blob], { type: contentType.split(';')[0].trim() });
+        const blobUrl = URL.createObjectURL(typedBlob);
+        resolvedUrlCache.set(url, blobUrl);
+        void saveBlobToLocalMedia(url, typedBlob, contentType);
+        return blobUrl;
+      }
+
+      // 3. Fallback Firestore chunked file resolution
       const fileId = getFirestoreFileId(url);
       if (!fileId) return null;
 
@@ -160,6 +223,7 @@ export async function resolveStoredMediaUrl(url?: string | null): Promise<string
       const blob = new Blob([merged], { type: meta.mimeType || 'application/octet-stream' });
       const blobUrl = URL.createObjectURL(blob);
       resolvedUrlCache.set(url, blobUrl);
+      void saveBlobToLocalMedia(url, blob, meta.mimeType);
       return blobUrl;
     } catch {
       return null;
@@ -177,11 +241,11 @@ export function useStoredMediaUrl(url?: string | null): {
   loading: boolean;
   missing: boolean;
 } {
-  const isFs = isFirestoreFileUrl(url);
-  const immediate = !url ? null : isFs ? resolvedUrlCache.get(url) || null : url;
+  const isVault = isStoredVaultUrl(url);
+  const immediate = !url ? null : isVault ? resolvedUrlCache.get(url) || null : url;
 
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(immediate);
-  const [loading, setLoading] = useState<boolean>(Boolean(isFs && !immediate));
+  const [loading, setLoading] = useState<boolean>(Boolean(isVault && !immediate));
   const [missing, setMissing] = useState<boolean>(false);
 
   useEffect(() => {
@@ -192,7 +256,7 @@ export function useStoredMediaUrl(url?: string | null): {
       return;
     }
 
-    if (!isFirestoreFileUrl(url)) {
+    if (!isStoredVaultUrl(url)) {
       setResolvedUrl(url);
       setLoading(false);
       setMissing(false);
@@ -233,7 +297,7 @@ export async function downloadStoredFile(url: string, fileName: string): Promise
   link.href = resolved;
   link.download = fileName || 'download';
   link.rel = 'noopener noreferrer';
-  if (!isFirestoreFileUrl(url)) {
+  if (!resolved.startsWith('blob:') && !isFirestoreFileUrl(url)) {
     link.target = '_blank';
   }
   document.body.appendChild(link);

@@ -964,6 +964,143 @@ async function clearDesktopCache() {
 }
 
 // ---------------------------------------------------------------------------
+// Zalo-style Persistent Local Media Vault (userData/media-cache)
+// Stores sent & viewed chat attachments on disk so they remain available even
+// after the 10 GB server deletes expired files via B2 lifecycle rules.
+// ---------------------------------------------------------------------------
+const MAX_LOCAL_MEDIA_BYTES = 25 * 1024 * 1024; // 25 MB safety cap per cached file
+
+function getLocalMediaDir() {
+  const dir = path.join(app.getPath('userData'), 'media-cache');
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    // ignore mkdir errors
+  }
+  return dir;
+}
+
+function getLocalMediaHash(rawKey) {
+  if (typeof rawKey !== 'string') return null;
+  const trimmed = rawKey.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  if (
+    !trimmed.startsWith('/api/storage/file/') &&
+    !trimmed.startsWith('fsfile://') &&
+    !trimmed.startsWith('https://') &&
+    !trimmed.startsWith('http://')
+  ) {
+    return null;
+  }
+  return crypto.createHash('sha256').update(trimmed).digest('hex');
+}
+
+function saveLocalMediaFile(rawKey, rawBytes, mimeType) {
+  const hash = getLocalMediaHash(rawKey);
+  if (!hash) return false;
+  if (!rawBytes) return false;
+  let buf;
+  if (Buffer.isBuffer(rawBytes)) {
+    buf = rawBytes;
+  } else if (rawBytes instanceof Uint8Array || rawBytes instanceof ArrayBuffer) {
+    buf = Buffer.from(rawBytes);
+  } else if (ArrayBuffer.isView(rawBytes)) {
+    buf = Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+  } else {
+    return false;
+  }
+  if (buf.length <= 0 || buf.length > MAX_LOCAL_MEDIA_BYTES) return false;
+
+  const dir = getLocalMediaDir();
+  const dataPath = path.join(dir, `${hash}.bin`);
+  const metaPath = path.join(dir, `${hash}.json`);
+  const cleanMime =
+    typeof mimeType === 'string' && mimeType.trim()
+      ? mimeType.split(';')[0].trim().slice(0, 120)
+      : 'application/octet-stream';
+  try {
+    fs.writeFileSync(dataPath, buf);
+    fs.writeFileSync(
+      metaPath,
+      JSON.stringify({ mimeType: cleanMime, size: buf.length, savedAt: Date.now() }),
+      'utf8'
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getLocalMediaFile(rawKey) {
+  const hash = getLocalMediaHash(rawKey);
+  if (!hash) return null;
+  const dir = getLocalMediaDir();
+  const dataPath = path.join(dir, `${hash}.bin`);
+  const metaPath = path.join(dir, `${hash}.json`);
+  try {
+    if (!fs.existsSync(dataPath)) return null;
+    const bytes = fs.readFileSync(dataPath);
+    if (!bytes || bytes.length === 0) return null;
+    let mimeType = 'application/octet-stream';
+    if (fs.existsSync(metaPath)) {
+      const meta = readJsonFile(metaPath, null);
+      if (meta && typeof meta.mimeType === 'string' && meta.mimeType.trim()) {
+        mimeType = meta.mimeType;
+      }
+    }
+    return {
+      bytes: new Uint8Array(bytes),
+      mimeType,
+      size: bytes.length,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function getLocalMediaStats() {
+  const dir = getLocalMediaDir();
+  let bytes = 0;
+  let count = 0;
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.bin')) continue;
+      try {
+        const st = fs.statSync(path.join(dir, entry.name));
+        bytes += st.size;
+        count += 1;
+      } catch {
+        // ignore unreadable entry
+      }
+    }
+  } catch {
+    // ignore missing dir
+  }
+  return { bytes, count, dir };
+}
+
+function clearLocalMediaFiles() {
+  const dir = getLocalMediaDir();
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      if (entry.name.endsWith('.bin') || entry.name.endsWith('.json')) {
+        try {
+          fs.unlinkSync(path.join(dir, entry.name));
+        } catch {
+          // ignore locked files
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return getLocalMediaStats();
+}
+
+// ---------------------------------------------------------------------------
 // Native Desktop Download Manager
 // ---------------------------------------------------------------------------
 function getDefaultDownloadDir() {
@@ -2730,6 +2867,34 @@ function setupIpc() {
   ipcMain.handle('chatly:clear-cache', async (event) => {
     if (!isTrustedIpcSender(event)) return 0;
     return clearDesktopCache();
+  });
+
+  // Zalo-style Persistent Local Media Vault IPC
+  ipcMain.handle('chatly:local-media-save', (event, rawKey, bytes, mimeType) => {
+    if (!isTrustedIpcSender(event)) return false;
+    return saveLocalMediaFile(rawKey, bytes, mimeType);
+  });
+  ipcMain.handle('chatly:local-media-get', (event, rawKey) => {
+    if (!isTrustedIpcSender(event)) return null;
+    return getLocalMediaFile(rawKey);
+  });
+  ipcMain.handle('chatly:local-media-stats', (event) => {
+    if (!isTrustedIpcSender(event)) return { bytes: 0, count: 0, dir: '' };
+    return getLocalMediaStats();
+  });
+  ipcMain.handle('chatly:local-media-clear', (event) => {
+    if (!isTrustedIpcSender(event)) return { bytes: 0, count: 0, dir: '' };
+    return clearLocalMediaFiles();
+  });
+  ipcMain.handle('chatly:local-media-open-folder', async (event) => {
+    if (!isTrustedIpcSender(event)) return false;
+    try {
+      const dir = getLocalMediaDir();
+      const err = await shell.openPath(dir);
+      return !err;
+    } catch {
+      return false;
+    }
   });
 
   // Native Download Manager IPC

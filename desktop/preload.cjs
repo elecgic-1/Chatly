@@ -139,4 +139,10 @@ contextBridge.exposeInMainWorld('chatlyDesktop', {
   setGlobalShortcuts: (config) => ipcRenderer.invoke('chatly:set-global-shortcuts', config),
   getCacheSize: () => ipcRenderer.invoke('chatly:get-cache-size'),
   clearCache: () => ipcRenderer.invoke('chatly:clear-cache'),
+  localMediaSave: (key, bytes, mimeType) =>
+    ipcRenderer.invoke('chatly:local-media-save', key, bytes, mimeType),
+  localMediaGet: (key) => ipcRenderer.invoke('chatly:local-media-get', key),
+  localMediaStats: () => ipcRenderer.invoke('chatly:local-media-stats'),
+  localMediaClear: () => ipcRenderer.invoke('chatly:local-media-clear'),
+  localMediaOpenFolder: () => ipcRenderer.invoke('chatly:local-media-open-folder'),
 });

@@ -19,6 +19,9 @@ import {
   UserPlus,
   Lock,
   FolderLock,
+  ChevronLeft,
+  ChevronRight,
+  MessageSquareText,
 } from 'lucide-react';
 import { db } from '../../services/firebase/config';
 import { useAuth } from '../../contexts/AuthContext';
@@ -39,6 +42,7 @@ import { CreatePollModal } from '../../components/chat/CreatePollModal';
 import { StatusNoteModal } from '../../components/chat/StatusNoteModal';
 import { ForwardModal } from '../../components/chat/ForwardModal';
 import { ReportUserModal } from '../../components/chat/ReportUserModal';
+import { GlobalSearchModal } from '../../components/chat/GlobalSearchModal';
 import { HiddenChatPinModal } from '../../components/common/HiddenChatPinModal';
 import {
   getOrCreateDirectConversation,
@@ -90,6 +94,11 @@ import {
   hasHiddenChatPin,
   verifyHiddenChatPin,
 } from '../../utils/hiddenChat';
+import {
+  getAutoDndOnScreenShare,
+  getStoredSidebarCollapsed,
+  setStoredSidebarCollapsed,
+} from '../../utils/quickReplies';
 import type {
   ChatMessage,
   Conversation,
@@ -145,11 +154,14 @@ export default function MainChatPage() {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [typingUsers, setTypingUsers] = useState<TypingState[]>([]);
 
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
+    getStoredSidebarCollapsed()
+  );
   const [detailsOpen, setDetailsOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
   );
   const [showSearchInChat, setShowSearchInChat] = useState(false);
+  const [showGlobalSearch, setShowGlobalSearch] = useState(false);
   const [showNewMessageModal, setShowNewMessageModal] = useState(false);
   const [newMessageInitialQuery, setNewMessageInitialQuery] = useState('');
   const [showCreateGroupModal, setShowCreateGroupModal] = useState(false);
@@ -164,6 +176,8 @@ export default function MainChatPage() {
     url: string;
     title?: string;
     kind?: 'image' | 'video';
+    gallery?: Array<{ url: string; title?: string; kind: 'image' | 'video' }>;
+    index?: number;
   } | null>(null);
   const [downloadUrl, setDownloadUrl] = useState('');
 
@@ -207,15 +221,62 @@ export default function MainChatPage() {
     [conversations, routeConvId]
   );
 
-  // Cmd/Ctrl+K opens quick people search modal
+  const screenSharingRef = useRef(false);
+
+  useEffect(() => {
+    const onScreenShareChange = (evt: Event) => {
+      const active = Boolean((evt as CustomEvent<{ active?: boolean }>).detail?.active);
+      screenSharingRef.current = active;
+    };
+    window.addEventListener('chatly:screen-share-change', onScreenShareChange);
+    return () => window.removeEventListener('chatly:screen-share-change', onScreenShareChange);
+  }, []);
+
+  // Cmd/Ctrl+K opens quick people search, Ctrl/Cmd+1..9 jumps between visible chats, Lightbox arrows
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setNewMessageInitialQuery('');
         setShowNewMessageModal(true);
-      } else if (e.key === 'Escape' && lightboxMedia) {
-        setLightboxMedia(null);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setShowGlobalSearch(true);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
+        const idx = Number(e.key) - 1;
+        const visible = conversationsRef.current.filter((c) => !hiddenMapRef.current[c.id]);
+        if (visible[idx]) {
+          e.preventDefault();
+          navigateRef.current(`/chat/${visible[idx].id}`);
+        }
+        return;
+      }
+      if (lightboxMedia) {
+        if (e.key === 'Escape') {
+          setLightboxMedia(null);
+        } else if (
+          e.key === 'ArrowRight' &&
+          lightboxMedia.gallery &&
+          lightboxMedia.gallery.length > 1
+        ) {
+          const cur = lightboxMedia.index ?? 0;
+          const nextIdx = (cur + 1) % lightboxMedia.gallery.length;
+          const next = lightboxMedia.gallery[nextIdx];
+          setLightboxMedia({ ...next, gallery: lightboxMedia.gallery, index: nextIdx });
+        } else if (
+          e.key === 'ArrowLeft' &&
+          lightboxMedia.gallery &&
+          lightboxMedia.gallery.length > 1
+        ) {
+          const cur = lightboxMedia.index ?? 0;
+          const prevIdx = (cur - 1 + lightboxMedia.gallery.length) % lightboxMedia.gallery.length;
+          const prev = lightboxMedia.gallery[prevIdx];
+          setLightboxMedia({ ...prev, gallery: lightboxMedia.gallery, index: prevIdx });
+        }
       }
     };
     window.addEventListener('keydown', onKey);
@@ -237,7 +298,8 @@ export default function MainChatPage() {
         ) {
           const isMuted = Boolean(mutedMap[c.id]);
           const isHidden = Boolean(hiddenMapRef.current[c.id]);
-          if (isHidden) {
+          const isAutoDnd = screenSharingRef.current && getAutoDndOnScreenShare();
+          if (isHidden || isAutoDnd) {
             prevLastMsgIdsRef.current[c.id] = key;
             continue;
           }
@@ -697,23 +759,34 @@ export default function MainChatPage() {
           </nav>
         </div>
 
-        {/* Center: Command Search Trigger */}
-        <button
-          type="button"
-          onClick={() => {
-            setNewMessageInitialQuery('');
-            setShowNewMessageModal(true);
-          }}
-          className="flex items-center justify-between gap-4 w-full max-w-[340px] px-3.5 py-1.5 rounded-xl border border-[#E4E4E0] dark:border-[#282825] bg-[#F7F7F5] dark:bg-[#0C0C0B] text-[#6E6E68] dark:text-[#9A9A92] hover:border-[#C8C8C0] dark:hover:border-[#3A3A35] transition-colors cursor-pointer"
-        >
-          <span className="inline-flex items-center gap-2 text-xs truncate">
-            <Search className="w-3.5 h-3.5 shrink-0" />
-            {t('nav.findPlaceholder')}
-          </span>
-          <kbd className="font-mono text-[10px] px-1.5 py-0.5 rounded-md border border-[#E4E4E0] dark:border-[#2C2C28] bg-white dark:bg-[#181816] text-[#9A9A92] shrink-0">
-            ⌘K
-          </kbd>
-        </button>
+        {/* Center: Command Search Trigger + Global Message Search */}
+        <div className="flex items-center gap-1.5 w-full max-w-[390px]">
+          <button
+            type="button"
+            onClick={() => {
+              setNewMessageInitialQuery('');
+              setShowNewMessageModal(true);
+            }}
+            className="flex items-center justify-between gap-4 flex-1 min-w-0 px-3.5 py-1.5 rounded-xl border border-[#E4E4E0] dark:border-[#282825] bg-[#F7F7F5] dark:bg-[#0C0C0B] text-[#6E6E68] dark:text-[#9A9A92] hover:border-[#C8C8C0] dark:hover:border-[#3A3A35] transition-colors cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2 text-xs truncate">
+              <Search className="w-3.5 h-3.5 shrink-0" />
+              {t('nav.findPlaceholder')}
+            </span>
+            <kbd className="font-mono text-[10px] px-1.5 py-0.5 rounded-md border border-[#E4E4E0] dark:border-[#2C2C28] bg-white dark:bg-[#181816] text-[#9A9A92] shrink-0">
+              ⌘K
+            </kbd>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowGlobalSearch(true)}
+            title={t('globalSearch.btnTitle')}
+            aria-label={t('globalSearch.btnTitle')}
+            className="p-2 rounded-xl border border-[#E4E4E0] dark:border-[#282825] bg-[#F7F7F5] dark:bg-[#0C0C0B] text-[#6E6E68] dark:text-[#9A9A92] hover:text-[#2563EB] dark:hover:text-[#60A5FA] hover:border-[#2563EB]/40 transition-colors cursor-pointer shrink-0"
+          >
+            <MessageSquareText className="w-3.5 h-3.5" />
+          </button>
+        </div>
 
         {/* Right: Quick Status Note, Theme, Settings, Profile */}
         <div className="flex items-center gap-1.5 shrink-0">
@@ -831,7 +904,13 @@ export default function MainChatPage() {
               labelMap={labelMap}
               activeConversationId={routeConvId || null}
               collapsed={sidebarCollapsed}
-              onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+              onToggleCollapse={() =>
+                setSidebarCollapsed((c) => {
+                  const next = !c;
+                  setStoredSidebarCollapsed(next);
+                  return next;
+                })
+              }
               onSelectConversation={(id, skipHiddenPin) => {
                 if (hiddenMap[id] && !skipHiddenPin && authorizedHiddenConvId !== id) {
                   if (hiddenPinConfigured) {
@@ -1050,7 +1129,10 @@ export default function MainChatPage() {
                 }
               }}
               onForwardMessage={(msg) => setForwardingMessage(msg)}
-              onOpenLightbox={(url, title, kind) => setLightboxMedia({ url, title, kind })}
+              onOpenLightbox={(url, title, kind, gallery) => {
+                const index = gallery ? Math.max(0, gallery.findIndex((g) => g.url === url)) : 0;
+                setLightboxMedia({ url, title, kind, gallery, index });
+              }}
               onUnblockPartner={() => {
                 if (partner) unblockUser(profile.uid, partner.uid);
               }}
@@ -1481,6 +1563,16 @@ export default function MainChatPage() {
         onClose={() => setHiddenPinModal({ open: false, mode: 'unlock', targetConvId: null })}
       />
 
+      <GlobalSearchModal
+        open={showGlobalSearch}
+        currentUid={profile.uid}
+        conversations={conversations}
+        profilesMap={profilesMap}
+        hiddenMap={hiddenMap}
+        onSelectResult={(convId) => navigate(`/chat/${convId}`)}
+        onClose={() => setShowGlobalSearch(false)}
+      />
+
       {/* Lightbox Image & Video Preview */}
       {lightboxMedia && (
         <div
@@ -1521,19 +1613,56 @@ export default function MainChatPage() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {lightboxMedia.kind === 'video' ? (
-              <StoredVideo
-                url={lightboxMedia.url}
-                controls
-                autoPlay
-                className="max-h-[82vh] max-w-full rounded-2xl shadow-2xl bg-black"
-              />
-            ) : (
-              <StoredImage
-                url={lightboxMedia.url}
-                alt={lightboxMedia.title || t('details.sharedMedia')}
-                className="max-h-[82vh] max-w-full rounded-2xl object-contain shadow-2xl"
-              />
+            <div className="relative flex items-center justify-center">
+              {lightboxMedia.gallery && lightboxMedia.gallery.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const g = lightboxMedia.gallery!;
+                    const cur = lightboxMedia.index ?? 0;
+                    const prevIdx = (cur - 1 + g.length) % g.length;
+                    setLightboxMedia({ ...g[prevIdx], gallery: g, index: prevIdx });
+                  }}
+                  aria-label="Previous"
+                  className="absolute left-2 sm:-left-12 z-10 p-2 rounded-full bg-black/55 hover:bg-black/80 text-white cursor-pointer"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+              )}
+              {lightboxMedia.kind === 'video' ? (
+                <StoredVideo
+                  url={lightboxMedia.url}
+                  controls
+                  autoPlay
+                  className="max-h-[82vh] max-w-full rounded-2xl shadow-2xl bg-black"
+                />
+              ) : (
+                <StoredImage
+                  url={lightboxMedia.url}
+                  alt={lightboxMedia.title || t('details.sharedMedia')}
+                  className="max-h-[82vh] max-w-full rounded-2xl object-contain shadow-2xl"
+                />
+              )}
+              {lightboxMedia.gallery && lightboxMedia.gallery.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const g = lightboxMedia.gallery!;
+                    const cur = lightboxMedia.index ?? 0;
+                    const nextIdx = (cur + 1) % g.length;
+                    setLightboxMedia({ ...g[nextIdx], gallery: g, index: nextIdx });
+                  }}
+                  aria-label="Next"
+                  className="absolute right-2 sm:-right-12 z-10 p-2 rounded-full bg-black/55 hover:bg-black/80 text-white cursor-pointer"
+                >
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+              )}
+            </div>
+            {lightboxMedia.gallery && lightboxMedia.gallery.length > 1 && (
+              <p className="mt-2 font-mono text-xs text-white/75 tabular-nums">
+                {(lightboxMedia.index ?? 0) + 1} / {lightboxMedia.gallery.length}
+              </p>
             )}
           </div>
         </div>

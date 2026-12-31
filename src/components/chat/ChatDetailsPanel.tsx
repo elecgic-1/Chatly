@@ -27,6 +27,7 @@ import {
   QrCode,
   Eye,
   EyeOff,
+  Download,
 } from 'lucide-react';
 import { Avatar } from '../common/Avatar';
 import { AvatarCropModal, type AvatarOutputSize } from '../common/AvatarCropModal';
@@ -720,6 +721,79 @@ export function ChatDetailsPanel({
             </span>
           </button>
         )}
+      </div>
+
+      {/* Export Chat History (TXT / JSON) */}
+      <div className="px-4 pb-3 border-b border-[#E4E4E0] dark:border-[#282825] flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            const title =
+              conversation.type === 'group'
+                ? conversation.groupName || 'group-chat'
+                : partner?.displayName || 'direct-chat';
+            const safeName = title.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'chat';
+            const lines = messages
+              .filter((m) => !m.unsent)
+              .map((m) => {
+                const ts = m.createdAt?.toDate?.()?.toISOString?.() || '';
+                const who = m.senderName || m.senderId;
+                const body = m.content || (m.attachments?.[0] ? `[File: ${m.attachments[0].name}]` : '');
+                return `[${ts}] ${who}: ${body}`;
+              });
+            const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `echatly_${safeName}.txt`;
+            a.click();
+            URL.revokeObjectURL(url);
+            showToast(t('det.exportDone'), 'success');
+          }}
+          className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl border border-[#E4E4E0] dark:border-[#282825] bg-[#FFFFFF] dark:bg-[#181816] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] text-[11px] font-medium text-[#141413] dark:text-[#F5F4F0] transition-colors cursor-pointer"
+        >
+          <Download className="w-3.5 h-3.5 text-[#6E6E68] dark:text-[#9A9A92]" />
+          <span>{t('det.exportTxt')}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            const title =
+              conversation.type === 'group'
+                ? conversation.groupName || 'group-chat'
+                : partner?.displayName || 'direct-chat';
+            const safeName = title.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'chat';
+            const payload = messages
+              .filter((m) => !m.unsent)
+              .map((m) => ({
+                id: m.id,
+                senderId: m.senderId,
+                senderName: m.senderName,
+                type: m.type,
+                content: m.content,
+                attachments: (m.attachments || []).map((a) => ({
+                  name: a.name,
+                  kind: a.kind,
+                  size: a.size,
+                })),
+                createdAt: m.createdAt?.toDate?.()?.toISOString?.() || null,
+              }));
+            const blob = new Blob([JSON.stringify({ conversation: title, exportedAt: new Date().toISOString(), messages: payload }, null, 2)], {
+              type: 'application/json;charset=utf-8',
+            });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `echatly_${safeName}.json`;
+            a.click();
+            URL.revokeObjectURL(url);
+            showToast(t('det.exportDone'), 'success');
+          }}
+          className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl border border-[#E4E4E0] dark:border-[#282825] bg-[#FFFFFF] dark:bg-[#181816] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] text-[11px] font-medium text-[#141413] dark:text-[#F5F4F0] transition-colors cursor-pointer"
+        >
+          <Download className="w-3.5 h-3.5 text-[#6E6E68] dark:text-[#9A9A92]" />
+          <span>{t('det.exportJson')}</span>
+        </button>
       </div>
 
       {/* Customize */}

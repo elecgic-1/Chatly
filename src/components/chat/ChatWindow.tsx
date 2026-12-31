@@ -48,6 +48,9 @@ import {
   Contact,
   MessageSquare,
   User,
+  FolderLock,
+  Zap,
+  Settings,
 } from 'lucide-react';
 import { getCallLogDisplay, parseCallLog } from '../../utils/callLog';
 import { Avatar } from '../common/Avatar';
@@ -66,10 +69,24 @@ import { MessageInfoModal } from './MessageInfoModal';
 import { ScheduleMessageModal } from './ScheduleMessageModal';
 import { ShareContactModal } from './ShareContactModal';
 import { CreateReminderModal } from './CreateReminderModal';
+import { QuickRepliesModal } from './QuickRepliesModal';
 import {
   ScreenCaptureCropModal,
   type ScreenCapturePayload,
 } from './ScreenCaptureCropModal';
+import {
+  loadQuickReplies,
+  type QuickReplyItem,
+} from '../../utils/quickReplies';
+import {
+  MY_DOC_QUOTA_BYTES,
+  addMyDocumentAttachment,
+  ensureMyDocumentConversation,
+  getMyDocumentConvId,
+  getMyDocumentUsedBytes,
+  saveMessageToMyDocument,
+} from '../../services/documents/myDocumentService';
+import { uploadPersonalDocumentFile } from '../../services/storage/storageService';
 import {
   encodeContactCard,
   encodeReminder,
@@ -173,7 +190,12 @@ interface ChatWindowProps {
   onStartCall: (callType: CallType) => void;
   onOpenPollModal: () => void;
   onForwardMessage: (msg: ChatMessage) => void;
-  onOpenLightbox: (url: string, title?: string, kind?: 'image' | 'video') => void;
+  onOpenLightbox: (
+    url: string,
+    title?: string,
+    kind?: 'image' | 'video',
+    gallery?: Array<{ url: string; title?: string; kind: 'image' | 'video' }>
+  ) => void;
   onUnblockPartner: () => void;
   onLeftGroup?: () => void;
   scheduledMessages?: ScheduledMessageRecord[];
@@ -253,6 +275,10 @@ export function ChatWindow({
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [showMobileActions, setShowMobileActions] = useState(false);
+  const [quickReplies, setQuickReplies] = useState<QuickReplyItem[]>([]);
+  const [showQuickRepliesModal, setShowQuickRepliesModal] = useState(false);
+  const [qrActiveIdx, setQrActiveIdx] = useState(0);
+  const [savingToDocId, setSavingToDocId] = useState<string | null>(null);
   const [previewPendingFile, setPreviewPendingFile] = useState<File | null>(null);
   const [mentionQuery, setMentionQuery] = useState<{
     query: string;
@@ -791,6 +817,72 @@ export function ChatWindow({
     }, 2500);
   };
 
+  useEffect(() => {
+    const refresh = () => setQuickReplies(loadQuickReplies(currentUser.uid, language));
+    refresh();
+    window.addEventListener('chatly:quick-replies-updated', refresh);
+    return () => window.removeEventListener('chatly:quick-replies-updated', refresh);
+  }, [currentUser.uid, language]);
+
+  const quickReplyMatches = useMemo(() => {
+    if (!draft.startsWith('/') || draft.includes(' ') || draft.includes('\n')) return [];
+    const q = draft.slice(1).toLowerCase();
+    return quickReplies
+      .filter((item) => item.shortcut.toLowerCase().includes(q))
+      .slice(0, 6);
+  }, [draft, quickReplies]);
+
+  useEffect(() => {
+    setQrActiveIdx(0);
+  }, [quickReplyMatches.length, draft]);
+
+  const handleSaveMsgToMyDoc = async (msg: ChatMessage) => {
+    if (savingToDocId) return;
+    setSavingToDocId(msg.id);
+    try {
+      await saveMessageToMyDocument({
+        uid: currentUser.uid,
+        displayName: currentUser.displayName,
+        message: msg,
+      });
+      showToast(t('myDoc.savedFromChatToast'), 'success');
+    } catch (err: unknown) {
+      if (err instanceof Error && err.message === 'MY_DOC_QUOTA_EXCEEDED') {
+        showToast(t('myDoc.quotaExceededTitle'), 'error', t('myDoc.quotaFullWarning'));
+      } else {
+        showToast(t('common.error'), 'error', err instanceof Error ? err.message : undefined);
+      }
+    } finally {
+      setSavingToDocId(null);
+    }
+  };
+
+  const handleSaveScreenshotToMyDoc = async (file: File) => {
+    setCapturedScreen(null);
+    try {
+      await ensureMyDocumentConversation(currentUser.uid);
+      const used = await getMyDocumentUsedBytes(currentUser.uid);
+      if (used + file.size > MY_DOC_QUOTA_BYTES) {
+        showToast(t('myDoc.quotaExceededTitle'), 'error', t('myDoc.quotaFullWarning'));
+        return;
+      }
+      const handle = uploadPersonalDocumentFile({
+        file,
+        ownerUid: currentUser.uid,
+        conversationId: getMyDocumentConvId(currentUser.uid),
+      });
+      const attachment = await handle.promise;
+      await addMyDocumentAttachment({
+        uid: currentUser.uid,
+        displayName: currentUser.displayName,
+        attachment,
+      });
+      showToast(t('myDoc.fileSaved'), 'success', file.name);
+    } catch (err: unknown) {
+      showToast(t('myDoc.uploadFailed'), 'error', err instanceof Error ? err.message : undefined);
+    }
+  };
+
   const handleFilesSelected = (files: FileList | File[] | null) => {
     if (!files || files.length === 0) return;
     Array.from(files).slice(0, 5).forEach((file) => {
@@ -1072,6 +1164,35 @@ export function ChatWindow({
       if (e.key === 'Escape') {
         e.preventDefault();
         setMentionQuery(null);
+        return;
+      }
+    }
+
+    if (quickReplyMatches.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setQrActiveIdx((prev) => (prev + 1) % quickReplyMatches.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setQrActiveIdx(
+          (prev) => (prev - 1 + quickReplyMatches.length) % quickReplyMatches.length
+        );
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        const chosen = quickReplyMatches[qrActiveIdx] || quickReplyMatches[0];
+        if (chosen) {
+          setDraft(chosen.text);
+          requestAnimationFrame(() => composerTextareaRef.current?.focus());
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setDraft('');
         return;
       }
     }
@@ -1824,6 +1945,17 @@ export function ChatWindow({
                           >
                             <Info className="w-3.5 h-3.5" />
                           </button>
+                          {!isSpecialMessage && !msg.viewOnce && (
+                            <button
+                              type="button"
+                              disabled={savingToDocId === msg.id}
+                              onClick={() => void handleSaveMsgToMyDoc(msg)}
+                              title={t('myDoc.saveFromChatBtn')}
+                              className="p-1 text-[#6E6E68] hover:text-[#2563EB] dark:hover:text-[#60A5FA] cursor-pointer disabled:opacity-50"
+                            >
+                              <FolderLock className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       )}
 
@@ -1972,17 +2104,63 @@ export function ChatWindow({
                                 </button>
                               );
                             })()
-                          ) : (
-                            <div className={hasOnlyVisualMedia ? 'space-y-1.5' : 'space-y-2 mb-1'}>
-                              {msg.attachments.map((att, aIdx) => {
-                                if (att.kind === 'image') {
-                                  return (
+                          ) : (() => {
+                            const imageAtts = msg.attachments.filter((a) => a.kind === 'image');
+                            const otherAtts = msg.attachments.filter((a) => a.kind !== 'image');
+                            const msgGallery = imageAtts.map((a) => ({
+                              url: a.url,
+                              title: a.name,
+                              kind: 'image' as const,
+                            }));
+                            return (
+                              <div className={hasOnlyVisualMedia ? 'space-y-1.5' : 'space-y-2 mb-1'}>
+                                {imageAtts.length >= 2 ? (
+                                  <div
+                                    className={`grid gap-1 overflow-hidden max-w-xs sm:max-w-sm ${
+                                      isStandaloneVisualMedia ? 'rounded-2xl' : 'rounded-xl'
+                                    } ${imageAtts.length === 2 ? 'grid-cols-2' : 'grid-cols-2'}`}
+                                  >
+                                    {imageAtts.slice(0, 4).map((att, aIdx) => {
+                                      const extraCount = imageAtts.length - 4;
+                                      const isOverflowTile = aIdx === 3 && extraCount > 0;
+                                      return (
+                                        <button
+                                          key={`${att.storagePath}-${aIdx}`}
+                                          type="button"
+                                          onClick={() =>
+                                            onOpenLightbox(att.url, att.name, 'image', msgGallery)
+                                          }
+                                          className="relative aspect-square overflow-hidden bg-[#EFEFEC] dark:bg-[#232320] cursor-pointer group/img"
+                                        >
+                                          <StoredImage
+                                            url={att.url}
+                                            alt={att.name}
+                                            compact
+                                            className="w-full h-full object-cover transition-transform duration-200 group-hover/img:scale-[1.03]"
+                                          />
+                                          {isOverflowTile && (
+                                            <span className="absolute inset-0 bg-black/55 text-white font-display text-lg font-semibold flex items-center justify-center">
+                                              +{extraCount}
+                                            </span>
+                                          )}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                ) : (
+                                  imageAtts.map((att, aIdx) => (
                                     <button
                                       key={`${att.storagePath}-${aIdx}`}
                                       type="button"
-                                      onClick={() => onOpenLightbox(att.url, att.name, 'image')}
+                                      onClick={() =>
+                                        onOpenLightbox(att.url, att.name, 'image', msgGallery)
+                                      }
                                       className={`block overflow-hidden max-w-xs cursor-pointer ${
-                                        isStandaloneVisualMedia ? 'rounded-2xl' : hasOnlyVisualMedia ? 'w-full' : 'rounded-xl'
+                                        isStandaloneVisualMedia
+                                          ? 'rounded-2xl'
+                                          : hasOnlyVisualMedia
+                                            ? 'w-full'
+                                            : 'rounded-xl'
                                       }`}
                                     >
                                       <StoredImage
@@ -1997,50 +2175,56 @@ export function ChatWindow({
                                         }`}
                                       />
                                     </button>
-                                  );
-                                }
-                                if (att.kind === 'video') {
+                                  ))
+                                )}
+                                {otherAtts.map((att, aIdx) => {
+                                  if (att.kind === 'video') {
+                                    return (
+                                      <StoredVideo
+                                        key={`${att.storagePath}-v-${aIdx}`}
+                                        url={att.url}
+                                        controls
+                                        className={`block max-h-72 max-w-xs bg-black ${
+                                          isStandaloneVisualMedia
+                                            ? 'rounded-2xl'
+                                            : hasOnlyVisualMedia
+                                              ? 'w-full'
+                                              : 'rounded-xl'
+                                        }`}
+                                      />
+                                    );
+                                  }
+                                  if (att.kind === 'audio') {
+                                    return (
+                                      <VoiceMessageBubble
+                                        key={`${att.storagePath}-a-${aIdx}`}
+                                        url={att.url}
+                                        durationSec={att.durationSec}
+                                        isMine={isMine}
+                                      />
+                                    );
+                                  }
                                   return (
-                                    <StoredVideo
-                                      key={`${att.storagePath}-${aIdx}`}
+                                    <StoredFileButton
+                                      key={`${att.storagePath}-f-${aIdx}`}
                                       url={att.url}
-                                      controls
-                                      className={`block max-h-72 max-w-xs bg-black ${
-                                        isStandaloneVisualMedia ? 'rounded-2xl' : hasOnlyVisualMedia ? 'w-full' : 'rounded-xl'
-                                      }`}
+                                      name={att.name}
+                                      size={att.size}
+                                      mimeType={att.mimeType}
+                                      variant={isMine ? 'mine' : 'other'}
+                                      onMissing={() =>
+                                        showToast(
+                                          t('chat.mediaUnavailable'),
+                                          'error',
+                                          t('cw.oldFileMissing')
+                                        )
+                                      }
                                     />
                                   );
-                                }
-                                if (att.kind === 'audio') {
-                                  return (
-                                    <VoiceMessageBubble
-                                      key={`${att.storagePath}-${aIdx}`}
-                                      url={att.url}
-                                      durationSec={att.durationSec}
-                                      isMine={isMine}
-                                    />
-                                  );
-                                }
-                                return (
-                                  <StoredFileButton
-                                    key={`${att.storagePath}-${aIdx}`}
-                                    url={att.url}
-                                    name={att.name}
-                                    size={att.size}
-                                    mimeType={att.mimeType}
-                                    variant={isMine ? 'mine' : 'other'}
-                                    onMissing={() =>
-                                      showToast(
-                                        t('chat.mediaUnavailable'),
-                                        'error',
-                                        t('cw.oldFileMissing')
-                                      )
-                                    }
-                                  />
-                                );
-                              })}
-                            </div>
-                          )
+                                })}
+                              </div>
+                            );
+                          })()
                         )}
 
                         {stickerDef ? (
@@ -2209,6 +2393,17 @@ export function ChatWindow({
                           >
                             <Info className="w-3.5 h-3.5" />
                           </button>
+                          {!isSpecialMessage && !msg.viewOnce && (
+                            <button
+                              type="button"
+                              disabled={savingToDocId === msg.id}
+                              onClick={() => void handleSaveMsgToMyDoc(msg)}
+                              title={t('myDoc.saveFromChatBtn')}
+                              className="p-1 text-[#6E6E68] hover:text-[#2563EB] dark:hover:text-[#60A5FA] cursor-pointer disabled:opacity-50"
+                            >
+                              <FolderLock className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() =>
@@ -2697,6 +2892,50 @@ export function ChatWindow({
               </div>
             )}
 
+            {/* Quick Reply /shortcut Autocomplete Popup */}
+            {quickReplyMatches.length > 0 && (
+              <div className="rounded-xl border border-[#E4E4E0] dark:border-[#2C2C28] bg-[#FFFFFF] dark:bg-[#181816] shadow-lg overflow-hidden animate-chatly-in">
+                <div className="px-3 py-1.5 border-b border-[#EFEFEC] dark:border-[#242421] flex items-center justify-between text-[10.5px] font-medium text-[#6E6E68] dark:text-[#9A9A92]">
+                  <span className="inline-flex items-center gap-1">
+                    <Zap className="w-3 h-3 text-[#2563EB] dark:text-[#60A5FA]" />
+                    {t('qr.title')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickRepliesModal(true)}
+                    className="inline-flex items-center gap-1 text-[#2563EB] dark:text-[#60A5FA] hover:underline cursor-pointer"
+                  >
+                    <Settings className="w-3 h-3" />
+                    {t('qr.manage')}
+                  </button>
+                </div>
+                <div className="max-h-48 overflow-y-auto p-1">
+                  {quickReplyMatches.map((item, idx) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setDraft(item.text);
+                        requestAnimationFrame(() => composerTextareaRef.current?.focus());
+                      }}
+                      className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+                        idx === qrActiveIdx
+                          ? 'bg-[#2563EB]/10 dark:bg-[#60A5FA]/15'
+                          : 'hover:bg-[#F4F4F1] dark:hover:bg-[#232320]'
+                      }`}
+                    >
+                      <span className="font-mono text-[11px] font-semibold text-[#2563EB] dark:text-[#60A5FA] shrink-0">
+                        /{item.shortcut}
+                      </span>
+                      <span className="text-xs text-[#141413] dark:text-[#F5F4F0] truncate">
+                        {item.text}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <input
               ref={imageInputRef}
               type="file"
@@ -3094,8 +3333,15 @@ export function ChatWindow({
           handleFilesSelected([file]);
           setCapturedScreen(null);
         }}
+        onSaveToMyDoc={(file) => void handleSaveScreenshotToMyDoc(file)}
         onRetake={handleCaptureScreen}
         onClose={() => setCapturedScreen(null)}
+      />
+
+      <QuickRepliesModal
+        open={showQuickRepliesModal}
+        uid={currentUser.uid}
+        onClose={() => setShowQuickRepliesModal(false)}
       />
 
       {viewOnceViewerMsg &&

@@ -67,7 +67,9 @@ export function StoredImage({
         <ImageOff className={compact ? 'w-4 h-4 opacity-70' : 'w-5 h-5 opacity-70'} />
         {!compact && (
           <span className="text-[11px] font-medium text-center leading-snug">
-            {language === 'vi' ? 'Ảnh không còn khả dụng' : 'Image no longer available'}
+            {language === 'vi'
+              ? 'Ảnh đã hết hạn trên server'
+              : 'Image expired on server'}
           </span>
         )}
       </div>
@@ -129,7 +131,9 @@ export function StoredVideo({
         <VideoOff className={compact ? 'w-4 h-4 opacity-70' : 'w-5 h-5 opacity-70'} />
         {!compact && (
           <span className="text-[11px] font-medium text-center leading-snug">
-            {language === 'vi' ? 'Video không còn khả dụng' : 'Video no longer available'}
+            {language === 'vi'
+              ? 'Video đã hết hạn trên server'
+              : 'Video expired on server'}
           </span>
         )}
       </div>

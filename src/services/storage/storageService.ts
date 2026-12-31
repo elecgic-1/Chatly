@@ -17,6 +17,7 @@ import { isPreviewableTextFile } from '../../utils/textFilePreview';
 import {
   MAX_FIRESTORE_FILE_BYTES,
   uploadFileToFirestore,
+  warmLocalMediaCache,
 } from './firestoreFileStore';
 import type { MessageAttachment } from '../../types/chatly';
 
@@ -272,6 +273,7 @@ export function uploadChatAttachment(params: {
       cancelB2 = b2Handle.cancel;
       try {
         const uploaded = await b2Handle.promise;
+        warmLocalMediaCache(uploaded.url, preparedFile, uploaded.mimeType || effectiveMime);
         return {
           url: uploaded.url,
           name: params.file.name,
@@ -516,6 +518,7 @@ export function uploadPersonalDocumentFile(params: {
       cancelB2 = b2Handle.cancel;
       try {
         const uploaded = await b2Handle.promise;
+        warmLocalMediaCache(uploaded.url, preparedFile, uploaded.mimeType || effectiveMime);
         return {
           url: uploaded.url,
           name: params.file.name,

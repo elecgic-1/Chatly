@@ -202,6 +202,31 @@ export function CallModal({
   }, [isIncomingRinging, connected, activeCallId, activeCallType, hasRemoteVideo, isScreenSharing, floating]);
 
   useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent('chatly:screen-share-change', { detail: { active: isScreenSharing } })
+    );
+    return () => {
+      if (isScreenSharing) {
+        window.dispatchEvent(
+          new CustomEvent('chatly:screen-share-change', { detail: { active: false } })
+        );
+      }
+    };
+  }, [isScreenSharing]);
+
+  useEffect(() => {
+    if (variant !== 'modal' || !window.chatlyDesktop?.setAlwaysOnTop) return;
+    if (floating) {
+      window.chatlyDesktop.setAlwaysOnTop(true).catch(() => {});
+    }
+    return () => {
+      if (floating) {
+        window.chatlyDesktop?.setAlwaysOnTop?.(false).catch(() => {});
+      }
+    };
+  }, [variant, floating]);
+
+  useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
       if (!dragStartRef.current) return;
       const dx = e.clientX - dragStartRef.current.pointerX;

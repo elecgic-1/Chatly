@@ -26,8 +26,25 @@ import {
   SpellCheck,
   Keyboard,
   HardDrive,
+  Zap,
+  MonitorOff,
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
+import { QuickRepliesModal } from '../../components/chat/QuickRepliesModal';
+import {
+  getAutoDndOnScreenShare,
+  setAutoDndOnScreenShare,
+} from '../../utils/quickReplies';
+import {
+  clearLocalMediaVault,
+  getAutoSaveLocalMedia,
+  getLocalMediaStats,
+  hasDesktopLocalMediaVault,
+  openLocalMediaFolder,
+  setAutoSaveLocalMedia,
+  type LocalMediaStats,
+} from '../../services/storage/localMediaCache';
+import { clearResolvedMediaMemoryCache } from '../../services/storage/firestoreFileStore';
 import { ChatlyLogo } from '../../components/common/ChatlyLogo';
 import {
   evaluateDesktopUpdateStatus,
@@ -131,6 +148,30 @@ export default function SettingsPage() {
   });
   const [cacheSizeBytes, setCacheSizeBytes] = useState<number | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
+  const [quickRepliesOpen, setQuickRepliesOpen] = useState(false);
+  const [autoDndScreenShare, setAutoDndScreenShare] = useState<boolean>(() =>
+    getAutoDndOnScreenShare()
+  );
+  const [webStorageBytes, setWebStorageBytes] = useState<number>(() => {
+    if (typeof window === 'undefined') return 0;
+    let total = 0;
+    try {
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const k = window.localStorage.key(i) || '';
+        const v = window.localStorage.getItem(k) || '';
+        total += (k.length + v.length) * 2;
+      }
+    } catch {
+      // ignore
+    }
+    return total;
+  });
+  const [clearingWebCache, setClearingWebCache] = useState(false);
+  const [autoSaveLocalMedia, setAutoSaveLocalMediaState] = useState<boolean>(() =>
+    getAutoSaveLocalMedia()
+  );
+  const [localMediaStats, setLocalMediaStats] = useState<LocalMediaStats | null>(null);
+  const [clearingLocalMedia, setClearingLocalMedia] = useState(false);
 
   // Permanent account deletion modal state
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
@@ -235,6 +276,18 @@ export default function SettingsPage() {
       cancelled = true;
     };
   }, [isDesktopApp]);
+
+  useEffect(() => {
+    let cancelled = false;
+    getLocalMediaStats()
+      .then((stats) => {
+        if (!cancelled) setLocalMediaStats(stats);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const currentSessionId = getCurrentSessionId();
 
@@ -1368,6 +1421,223 @@ export default function SettingsPage() {
           </section>
         )}
 
+        {/* Productivity & Local Data (Web + Desktop) */}
+        <section className="rounded-2xl border border-[#E4E4E0] dark:border-[#282825] bg-white dark:bg-[#181816] p-6 space-y-4">
+          <div className="flex items-start gap-2.5">
+            <Zap className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA] shrink-0 mt-0.5" />
+            <div>
+              <h2 className="font-display text-base font-semibold text-[#141413] dark:text-[#F5F4F0]">
+                {t('settings.productivityTitle')}
+              </h2>
+              <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92]">
+                {t('settings.productivityDesc')}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-[#EFEFEC] dark:border-[#242421]">
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-[#141413] dark:text-[#F5F4F0]">
+                {t('qr.title')}
+              </p>
+              <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92]">
+                {t('qr.subtitle')}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setQuickRepliesOpen(true)}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#DFDFDA] dark:border-[#2C2C28] bg-[#F7F7F5] dark:bg-[#0C0C0B] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] text-xs font-semibold text-[#141413] dark:text-[#F5F4F0] transition-colors cursor-pointer shrink-0"
+            >
+              <Zap className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
+              {t('qr.manage')}
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 pt-3 border-t border-[#EFEFEC] dark:border-[#242421]">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <MonitorOff className="w-4 h-4 text-[#6E6E68] dark:text-[#9A9A92] shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-[#141413] dark:text-[#F5F4F0]">
+                  {t('settings.autoDndShareTitle')}
+                </p>
+                <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92]">
+                  {t('settings.autoDndShareDesc')}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoDndScreenShare}
+              onClick={() => {
+                const next = !autoDndScreenShare;
+                setAutoDndScreenShare(next);
+                setAutoDndOnScreenShare(next);
+              }}
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                autoDndScreenShare ? 'bg-[#2563EB]' : 'bg-[#D6D6D0] dark:bg-[#32322E]'
+              }`}
+            >
+              <span
+                className={`inline-block h-4.5 w-4.5 rounded-full bg-white shadow transition-transform ${
+                  autoDndScreenShare ? 'translate-x-5.5' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* Zalo-style Local Media Storage */}
+          <div className="space-y-3 pt-3 border-t border-[#EFEFEC] dark:border-[#242421]">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <FolderOpen className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA] shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-[#141413] dark:text-[#F5F4F0]">
+                    {t('settings.localMediaTitle')}
+                  </p>
+                  <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92]">
+                    {t('settings.localMediaDesc')}
+                  </p>
+                  {localMediaStats && (
+                    <p className="text-[11px] font-mono text-[#2563EB] dark:text-[#60A5FA] mt-1 tabular-nums">
+                      {t(
+                        localMediaStats.backend === 'desktop'
+                          ? 'settings.localMediaStatsDesktop'
+                          : 'settings.localMediaStats',
+                        {
+                          size: formatFileSize(localMediaStats.bytes),
+                          count: String(localMediaStats.count),
+                        }
+                      )}
+                    </p>
+                  )}
+                  <p className="text-[11px] text-amber-600 dark:text-amber-400/90 mt-1">
+                    {t('settings.localMediaWarn')}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                {hasDesktopLocalMediaVault() && (
+                  <button
+                    type="button"
+                    onClick={() => void openLocalMediaFolder()}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-[#DFDFDA] dark:border-[#2C2C28] bg-[#F7F7F5] dark:bg-[#0C0C0B] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] text-xs font-semibold text-[#141413] dark:text-[#F5F4F0] transition-colors cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
+                    <span>{t('settings.localMediaOpenFolder')}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={clearingLocalMedia}
+                  onClick={async () => {
+                    setClearingLocalMedia(true);
+                    try {
+                      clearResolvedMediaMemoryCache();
+                      const stats = await clearLocalMediaVault();
+                      setLocalMediaStats(stats);
+                      showToast(t('settings.localMediaCleared'), 'success');
+                    } finally {
+                      setClearingLocalMedia(false);
+                    }
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-rose-500/30 bg-rose-500/8 hover:bg-rose-500/14 text-xs font-semibold text-rose-600 dark:text-rose-400 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {clearingLocalMedia && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{t('settings.localMediaClearBtn')}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 pl-6">
+              <span className="text-xs font-medium text-[#141413] dark:text-[#F5F4F0]">
+                {t('settings.localMediaAutoSave')}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoSaveLocalMedia}
+                onClick={() => {
+                  const next = !autoSaveLocalMedia;
+                  setAutoSaveLocalMediaState(next);
+                  setAutoSaveLocalMedia(next);
+                }}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                  autoSaveLocalMedia ? 'bg-[#2563EB]' : 'bg-[#D6D6D0] dark:bg-[#32322E]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4.5 w-4.5 rounded-full bg-white shadow transition-transform ${
+                    autoSaveLocalMedia ? 'translate-x-5.5' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-[#EFEFEC] dark:border-[#242421]">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <HardDrive className="w-4 h-4 text-[#6E6E68] dark:text-[#9A9A92] shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-[#141413] dark:text-[#F5F4F0]">
+                  {t('settings.webCacheTitle')}
+                </p>
+                <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92]">
+                  {t('settings.webCacheDesc')}
+                </p>
+                <p className="text-[11px] font-mono text-[#2563EB] dark:text-[#60A5FA] mt-1 tabular-nums">
+                  {t('settings.webCacheSize', { size: formatFileSize(webStorageBytes) })}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={clearingWebCache}
+              onClick={async () => {
+                setClearingWebCache(true);
+                try {
+                  if (typeof caches !== 'undefined') {
+                    const keys = await caches.keys();
+                    await Promise.all(keys.map((k) => caches.delete(k)));
+                  }
+                  const removeKeys: string[] = [];
+                  for (let i = 0; i < window.localStorage.length; i += 1) {
+                    const k = window.localStorage.key(i) || '';
+                    if (k.startsWith('chatly_draft_') || k.startsWith('chatly_media_')) {
+                      removeKeys.push(k);
+                    }
+                  }
+                  removeKeys.forEach((k) => window.localStorage.removeItem(k));
+                  if (window.chatlyDesktop?.clearCache) {
+                    await window.chatlyDesktop.clearCache().catch(() => {});
+                    setCacheSizeBytes(0);
+                  }
+                  let total = 0;
+                  for (let i = 0; i < window.localStorage.length; i += 1) {
+                    const k = window.localStorage.key(i) || '';
+                    const v = window.localStorage.getItem(k) || '';
+                    total += (k.length + v.length) * 2;
+                  }
+                  setWebStorageBytes(total);
+                  showToast(t('settings.webCacheCleared'), 'success');
+                } finally {
+                  setClearingWebCache(false);
+                }
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#DFDFDA] dark:border-[#2C2C28] bg-[#F7F7F5] dark:bg-[#0C0C0B] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] text-xs font-semibold text-[#141413] dark:text-[#F5F4F0] transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              {clearingWebCache && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{t('settings.webCacheClearBtn')}</span>
+            </button>
+          </div>
+
+          <p className="text-[11px] text-[#85847E] pt-1">
+            {t('settings.shortcutsHint')}
+          </p>
+        </section>
+
         {/* Danger Zone: Permanent Account Deletion */}
         {!isAdmin && (
           <section className="rounded-2xl border border-rose-500/30 bg-white dark:bg-[#181816] p-6 space-y-4">
@@ -1584,6 +1854,13 @@ export default function SettingsPage() {
           onClose={() => setUpdateModalOpen(false)}
           onRemindLater={() => setUpdateModalOpen(false)}
           onSkipVersion={() => setUpdateModalOpen(false)}
+        />
+      )}
+      {profile && (
+        <QuickRepliesModal
+          open={quickRepliesOpen}
+          uid={profile.uid}
+          onClose={() => setQuickRepliesOpen(false)}
         />
       )}
     </div>

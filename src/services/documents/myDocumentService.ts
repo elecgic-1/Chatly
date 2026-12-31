@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -245,14 +246,66 @@ export async function cleanupExpiredMyDocuments(
   const expired = items.filter((item) => isDocumentExpired(item, nowMs));
   if (expired.length === 0) return 0;
 
-  let removed = 0;
+  const removed = [];
   for (const item of expired.slice(0, 20)) {
     try {
       await deleteMyDocumentItem({ uid, item });
-      removed += 1;
+      removed.push(item.id);
     } catch {
       // Ignore individual cleanup failures and retry next session
     }
   }
-  return removed;
+  return removed.length;
+}
+
+export async function getMyDocumentUsedBytes(uid: string): Promise<number> {
+  const convId = getMyDocumentConvId(uid);
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'conversations', convId, 'messages'),
+        orderBy('createdAt', 'desc'),
+        limit(500)
+      )
+    );
+    const items = snap.docs.map((d) => ({
+      ...(d.data() as Omit<ChatMessage, 'id'>),
+      id: d.id,
+    }));
+    return calculateUsedBytes(items);
+  } catch {
+    return 0;
+  }
+}
+
+export async function saveMessageToMyDocument(params: {
+  uid: string;
+  displayName: string;
+  ownerUid?: string;
+  message: ChatMessage;
+}): Promise<string> {
+  const { uid, displayName, ownerUid, message } = params;
+  await ensureMyDocumentConversation(uid, ownerUid);
+  const att = message.attachments?.[0];
+
+  if (att) {
+    const used = await getMyDocumentUsedBytes(uid);
+    if (used + (att.size || 0) > MY_DOC_QUOTA_BYTES) {
+      throw new Error('MY_DOC_QUOTA_EXCEEDED');
+    }
+    return addMyDocumentAttachment({
+      uid,
+      displayName,
+      attachment: att,
+      caption: message.content || '',
+      ownerUid,
+    });
+  }
+
+  return addMyDocumentNote({
+    uid,
+    displayName,
+    content: message.content || '',
+    ownerUid,
+  });
 }

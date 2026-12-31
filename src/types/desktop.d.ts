@@ -153,6 +153,13 @@ export interface ChatlyDesktopBridge {
   }>;
   getCacheSize?: () => Promise<number>;
   clearCache?: () => Promise<number>;
+  localMediaSave?: (key: string, bytes: Uint8Array, mimeType: string) => Promise<boolean>;
+  localMediaGet?: (
+    key: string
+  ) => Promise<{ bytes: Uint8Array; mimeType: string; size: number } | null>;
+  localMediaStats?: () => Promise<{ bytes: number; count: number; dir: string }>;
+  localMediaClear?: () => Promise<{ bytes: number; count: number; dir: string }>;
+  localMediaOpenFolder?: () => Promise<boolean>;
 }
 
 declare global {

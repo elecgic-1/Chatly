@@ -4,6 +4,7 @@ import {
   Camera,
   Check,
   Copy,
+  FolderLock,
   Maximize2,
   RotateCcw,
   Send,
@@ -28,6 +29,7 @@ interface NormalizedRect {
 interface ScreenCaptureCropModalProps {
   capture: ScreenCapturePayload | null;
   onConfirmFile: (file: File) => void;
+  onSaveToMyDoc?: (file: File) => void;
   onRetake: () => void;
   onClose: () => void;
 }
@@ -35,6 +37,7 @@ interface ScreenCaptureCropModalProps {
 export function ScreenCaptureCropModal({
   capture,
   onConfirmFile,
+  onSaveToMyDoc,
   onRetake,
   onClose,
 }: ScreenCaptureCropModalProps) {
@@ -183,6 +186,25 @@ export function ScreenCaptureCropModal({
     }
   }, [busy, capture, buildCroppedCanvas, onConfirmFile]);
 
+  const handleSaveToMyDoc = useCallback(async () => {
+    if (busy || !capture || !onSaveToMyDoc) return;
+    setBusy(true);
+    try {
+      const canvas = await buildCroppedCanvas();
+      if (!canvas) return;
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/png')
+      );
+      if (!blob) return;
+      const file = new File([blob], `screenshot-${Date.now()}.png`, {
+        type: 'image/png',
+      });
+      onSaveToMyDoc(file);
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, capture, buildCroppedCanvas, onSaveToMyDoc]);
+
   useEffect(() => {
     if (!capture) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -266,6 +288,18 @@ export function ScreenCaptureCropModal({
             )}
             {t('screenshot.copy')}
           </button>
+
+          {onSaveToMyDoc && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleSaveToMyDoc}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/8 hover:bg-white/14 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <FolderLock className="w-3.5 h-3.5 text-[#60A5FA]" />
+              {t('screenshot.saveToMyDoc')}
+            </button>
+          )}
 
           <button
             type="button"
