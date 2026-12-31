@@ -10,10 +10,15 @@ import {
   AlertCircle,
   Loader2,
   FolderLock,
+  ArrowRight,
 } from 'lucide-react';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { useToast } from '../../contexts/ToastContext';
-import { getCurrentSessionId } from '../../services/users/userService';
+import {
+  getCurrentSessionId,
+  getDeviceLabel,
+  subscribeDeviceSessions,
+} from '../../services/users/userService';
 import {
   approveAndStreamHistorySync,
   declineHistorySyncSignal,
@@ -26,7 +31,7 @@ import {
   type SyncSessionHandle,
   type SyncSignalPayload,
 } from '../../services/sync/deviceSyncService';
-import type { Conversation } from '../../types/chatly';
+import type { Conversation, DeviceSessionRecord } from '../../types/chatly';
 
 interface DeviceSyncControllerProps {
   uid: string;
@@ -45,10 +50,18 @@ const IDLE_PROGRESS: SyncProgress = {
   convCount: 0,
 };
 
-function DeviceIcon({ label, className = 'w-5 h-5' }: { label?: string; className?: string }) {
+function isMobileLabel(label?: string): boolean {
   const lower = (label || '').toLowerCase();
-  const isMobile = lower.includes('android') || lower.includes('ios') || lower.includes('iphone');
-  return isMobile ? <Smartphone className={className} /> : <Laptop className={className} />;
+  return lower.includes('android') || lower.includes('ios') || lower.includes('iphone') || lower.includes('ipad');
+}
+
+function DeviceIcon({ label, className = 'w-5 h-5' }: { label?: string; className?: string }) {
+  return isMobileLabel(label) ? <Smartphone className={className} /> : <Laptop className={className} />;
+}
+
+function formatPlatformShort(label: string | undefined, isVi: boolean): string {
+  if (isMobileLabel(label)) return isVi ? 'Điện thoại' : 'Mobile';
+  return 'PC / Web';
 }
 
 export function DeviceSyncController({
@@ -63,13 +76,17 @@ export function DeviceSyncController({
   const { showToast } = useToast();
   const isVi = language === 'vi';
   const mySessionId = getCurrentSessionId();
+  const myDeviceLabel = getDeviceLabel();
 
-  // Receiver (new device) state
+  // Active other sessions (PC & Mobile) so the user can see which devices can sync
+  const [otherDevices, setOtherDevices] = useState<DeviceSessionRecord[]>([]);
+
+  // Receiver (new/target device) state
   const [requestOpen, setRequestOpen] = useState(false);
   const [requestProgress, setRequestProgress] = useState<SyncProgress>(IDLE_PROGRESS);
   const requestHandleRef = useRef<SyncSessionHandle | null>(null);
 
-  // Sender (old trusted device) state
+  // Sender (source device — can be PC OR Mobile!) state
   const [incomingSignal, setIncomingSignal] = useState<SyncSignalPayload | null>(null);
   const [senderProgress, setSenderProgress] = useState<SyncProgress>(IDLE_PROGRESS);
   const [handledRequestId, setHandledRequestId] = useState<string | null>(null);
@@ -91,7 +108,27 @@ export function DeviceSyncController({
     }
   }, [forceOpenRequestModal]);
 
-  // Listen for incoming sync requests on OLD trusted/synced devices
+  // Load other active PC/Mobile sessions while request modal is open
+  useEffect(() => {
+    if (!uid || !requestOpen) return;
+    const unsub = subscribeDeviceSessions(uid, (sessions) => {
+      const now = Date.now();
+      const staleMs = 45 * 24 * 60 * 60 * 1000;
+      const others = sessions
+        .filter((s) => {
+          if (!s?.sessionId || s.sessionId === mySessionId || s.revoked) return false;
+          const lastMs = s.lastActiveAt?.toMillis?.() || 0;
+          return !lastMs || now - lastMs <= staleMs;
+        })
+        .sort((a, b) => (b.lastActiveAt?.toMillis?.() || 0) - (a.lastActiveAt?.toMillis?.() || 0));
+      setOtherDevices(others);
+    });
+    return () => {
+      unsub();
+    };
+  }, [uid, requestOpen, mySessionId]);
+
+  // Listen for incoming sync requests on ANY trusted/synced device (PC OR Mobile!)
   useEffect(() => {
     if (!uid) return;
     const unsub = subscribeSyncSignal(uid, (sig) => {
@@ -103,6 +140,20 @@ export function DeviceSyncController({
       }
       // Ignore our own outgoing request
       if (sig.targetSessionId === mySessionId) return;
+
+      // If another device already answered/cancelled/declined the pending modal we're showing, close it cleanly
+      if (
+        incomingSignal &&
+        sig.requestId === incomingSignal.requestId &&
+        sig.status !== 'pending' &&
+        sig.sourceSessionId !== mySessionId &&
+        senderProgress.phase === 'idle'
+      ) {
+        setIncomingSignal(null);
+        setHandledRequestId(sig.requestId);
+        return;
+      }
+
       // Only trusted/synced devices can fulfill history sync requests
       if (syncState?.status === 'pending_sync') return;
       if (sig.status === 'pending' && sig.requestId !== handledRequestId) {
@@ -113,7 +164,7 @@ export function DeviceSyncController({
     return () => {
       unsub();
     };
-  }, [uid, mySessionId, syncState?.status, handledRequestId, senderProgress.phase]);
+  }, [uid, mySessionId, syncState?.status, handledRequestId, incomingSignal, senderProgress.phase]);
 
   // Cleanup active handles on unmount
   useEffect(() => {
@@ -153,6 +204,7 @@ export function DeviceSyncController({
             status: 'synced',
             anchorMs: syncState?.anchorMs || 0,
             syncedAtMs: Date.now(),
+            syncedFromLabel: p.sourceLabel || syncState?.syncedFromLabel,
             dismissedPrompt: true,
           });
         }
@@ -216,22 +268,24 @@ export function DeviceSyncController({
 
   return (
     <>
-      {/* 1. New Device Request History Sync Modal */}
+      {/* 1. Request History Sync Modal (supports PC <-> Mobile, PC <-> PC, Mobile <-> Mobile) */}
       {requestOpen &&
         createPortal(
-          <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/55 backdrop-blur-sm p-4">
-            <div className="w-full max-w-md rounded-2xl border border-[#E4E4E0] dark:border-[#2C2C28] bg-white dark:bg-[#181816] shadow-2xl overflow-hidden">
-              <div className="flex items-start justify-between gap-3 px-6 pt-6 pb-3">
+          <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/55 backdrop-blur-sm p-3 sm:p-4">
+            <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border border-[#E4E4E0] dark:border-[#2C2C28] bg-white dark:bg-[#181816] shadow-2xl">
+              <div className="flex items-start justify-between gap-3 px-5 sm:px-6 pt-5 sm:pt-6 pb-3">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-xl bg-[#2563EB]/12 text-[#2563EB] dark:text-[#60A5FA] flex items-center justify-center shrink-0">
                     <ShieldCheck className="w-5 h-5" />
                   </div>
                   <div>
                     <h3 className="font-display text-base font-semibold text-[#141413] dark:text-[#F5F4F0]">
-                      {isVi ? 'Đồng bộ tin nhắn từ thiết bị cũ' : 'Sync messages from old device'}
+                      {isVi ? 'Đồng bộ lịch sử giữa các thiết bị' : 'Sync history across devices'}
                     </h3>
                     <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92]">
-                      {isVi ? 'Phiên đăng nhập mới (kiểu Zalo)' : 'New device session'}
+                      {isVi
+                        ? 'Hỗ trợ đầy đủ PC ↔ Mobile · PC ↔ PC · Mobile ↔ Mobile'
+                        : 'Full 2-way: PC ↔ Mobile · PC ↔ PC · Mobile ↔ Mobile'}
                     </p>
                   </div>
                 </div>
@@ -246,20 +300,48 @@ export function DeviceSyncController({
                 )}
               </div>
 
-              <div className="px-6 pb-6 space-y-4">
+              <div className="px-5 sm:px-6 pb-5 sm:pb-6 space-y-4">
                 {requestProgress.phase === 'idle' && (
                   <>
                     <p className="text-sm text-[#3A3A36] dark:text-[#D1D0C8] leading-relaxed">
                       {isVi
-                        ? 'Thiết bị này chưa có lịch sử tin nhắn cũ. Mở EChatly trên điện thoại hoặc máy tính cũ đã đăng nhập để chuyển tin nhắn trực tiếp (mã hóa P2P).'
-                        : 'This device does not have your older chat history yet. Open EChatly on your previously signed-in phone or PC to transfer messages directly (encrypted P2P).'}
+                        ? 'Không giới hạn như Zalo (chỉ từ điện thoại lên PC) — bạn có thể nhận lịch sử trực tiếp (P2P) từ bất kỳ PC hoặc điện thoại nào đã đăng nhập và nhấn Đồng ý.'
+                        : 'Unlike one-way sync, you can pull chat history directly (P2P) from any signed-in PC or mobile device — just approve the prompt on the other device.'}
                     </p>
+
+                    {otherDevices.length > 0 && (
+                      <div className="rounded-xl border border-[#E4E4E0] dark:border-[#282825] bg-[#F7F7F5] dark:bg-[#111110] p-3 space-y-2">
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-[#6E6E68] dark:text-[#9A9A92]">
+                          {isVi ? 'Thiết bị khác đang đăng nhập' : 'Other signed-in devices'}
+                        </p>
+                        <div className="space-y-1.5 max-h-32 overflow-y-auto">
+                          {otherDevices.slice(0, 6).map((dev) => (
+                            <div
+                              key={dev.sessionId}
+                              className="flex items-center justify-between gap-2 text-xs text-[#141413] dark:text-[#F5F4F0]"
+                            >
+                              <span className="inline-flex items-center gap-2 min-w-0">
+                                <DeviceIcon
+                                  label={dev.deviceLabel}
+                                  className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA] shrink-0"
+                                />
+                                <span className="truncate">{dev.deviceLabel}</span>
+                              </span>
+                              <span className="text-[10px] text-[#6E6E68] dark:text-[#9A9A92] shrink-0">
+                                {formatPlatformShort(dev.deviceLabel, isVi)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="flex items-start gap-2.5 rounded-xl border border-[#E4E4E0] dark:border-[#282825] bg-[#F7F7F5] dark:bg-[#111110] p-3 text-xs text-[#575652] dark:text-[#B4B3AC]">
                       <FolderLock className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA] shrink-0 mt-0.5" />
                       <span>
                         {isVi
-                          ? 'Tin nhắn mới từ lúc đăng nhập vẫn đồng bộ tức thì. Riêng "Tài liệu của tôi" luôn xem được ngay mà không cần đồng bộ.'
-                          : 'New messages sync instantaneously. "My Document" is always accessible immediately without syncing.'}
+                          ? 'Tin nhắn mới luôn đồng bộ tức thì giữa mọi máy. Riêng "Tài liệu của tôi" luôn xem được ngay mà không cần đồng bộ.'
+                          : 'New messages sync instantaneously across every device. "My Document" is always accessible immediately without syncing.'}
                       </span>
                     </div>
                     <div className="flex flex-col sm:flex-row gap-2 pt-1">
@@ -404,11 +486,11 @@ export function DeviceSyncController({
           document.body
         )}
 
-      {/* 2. Old Trusted Device Approve Incoming Sync Request Modal */}
+      {/* 2. Source Device (PC OR Mobile) Approve Incoming Sync Request Modal */}
       {incomingSignal &&
         createPortal(
-          <div className="fixed inset-0 z-[135] flex items-center justify-center bg-black/55 backdrop-blur-sm p-4">
-            <div className="w-full max-w-sm rounded-2xl border border-[#E4E4E0] dark:border-[#2C2C28] bg-white dark:bg-[#181816] shadow-2xl p-6 space-y-4">
+          <div className="fixed inset-0 z-[135] flex items-center justify-center bg-black/55 backdrop-blur-sm p-3 sm:p-4">
+            <div className="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-2xl border border-[#E4E4E0] dark:border-[#2C2C28] bg-white dark:bg-[#181816] shadow-2xl p-5 sm:p-6 space-y-4">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-[#2563EB]/12 text-[#2563EB] dark:text-[#60A5FA] flex items-center justify-center shrink-0">
                   <DeviceIcon label={incomingSignal.targetLabel} />
@@ -423,9 +505,21 @@ export function DeviceSyncController({
                 </div>
               </div>
 
+              <div className="flex items-center justify-center gap-2 rounded-xl border border-[#E4E4E0] dark:border-[#282825] bg-[#F7F7F5] dark:bg-[#111110] px-3 py-2 text-[11px] font-medium text-[#141413] dark:text-[#F5F4F0]">
+                <span className="inline-flex items-center gap-1">
+                  <DeviceIcon label={myDeviceLabel} className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
+                  <span>{formatPlatformShort(myDeviceLabel, isVi)}</span>
+                </span>
+                <ArrowRight className="w-3.5 h-3.5 text-[#6E6E68]" />
+                <span className="inline-flex items-center gap-1">
+                  <DeviceIcon label={incomingSignal.targetLabel} className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
+                  <span>{formatPlatformShort(incomingSignal.targetLabel, isVi)}</span>
+                </span>
+              </div>
+
               <div className="rounded-xl border border-[#2563EB]/25 bg-[#2563EB]/6 px-4 py-2.5 text-center">
                 <p className="text-[11px] text-[#575652] dark:text-[#B4B3AC]">
-                  {isVi ? 'Kiểm tra mã xác nhận khớp với thiết bị mới:' : 'Confirm this code matches your new device:'}
+                  {isVi ? 'Kiểm tra mã xác nhận khớp với thiết bị nhận:' : 'Confirm this code matches the receiving device:'}
                 </p>
                 <p className="font-mono text-xl font-bold tracking-[0.18em] text-[#2563EB] dark:text-[#60A5FA] mt-0.5">
                   {incomingSignal.pairCode}

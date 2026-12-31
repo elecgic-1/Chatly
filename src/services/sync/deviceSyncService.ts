@@ -58,6 +58,7 @@ export interface SyncProgress {
   convCount: number;
   error?: string;
   pairCode?: string;
+  sourceLabel?: string;
 }
 
 const SYNC_STATE_PREFIX = 'chatly_device_sync_state_';
@@ -1225,13 +1226,45 @@ export async function startHistorySyncRequest(params: {
   let receivedMessages = 0;
   let receivedMedia = 0;
   const seenConvs = new Set<string>();
+  const pendingWrites: Promise<unknown>[] = [];
   const chunkBuffers = new Map<
     string,
     { kind: string; total: number; received: number; parts: Array<string | null> }
   >();
 
+  // Keep Mobile/PC screen awake during transfer so WebRTC DataChannel isn't throttled
+  let wakeLockSentinel: { release?: () => Promise<void> } | null = null;
+  const requestWakeLock = () => {
+    try {
+      const wl = (navigator as unknown as { wakeLock?: { request?: (t: string) => Promise<{ release?: () => Promise<void> }> } }).wakeLock;
+      if (wl?.request) {
+        wl.request('screen')
+          .then((s) => {
+            if (closed) {
+              void s?.release?.().catch(() => {});
+            } else {
+              wakeLockSentinel = s;
+            }
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // ignore unsupported wakeLock
+    }
+  };
+  const releaseWakeLock = () => {
+    try {
+      void wakeLockSentinel?.release?.().catch(() => {});
+    } catch {
+      // ignore
+    }
+    wakeLockSentinel = null;
+  };
+  requestWakeLock();
+
   const cleanup = (alsoClearSignal = false) => {
     closed = true;
+    releaseWakeLock();
     if (timeoutTimer !== null) {
       window.clearTimeout(timeoutTimer);
       timeoutTimer = null;
@@ -1295,23 +1328,29 @@ export async function startHistorySyncRequest(params: {
           const finalMsgCount = msg.messageCount ?? receivedMessages;
           const finalMediaCount = msg.mediaCount ?? receivedMedia;
           const finalConvCount = msg.convCount ?? seenConvs.size;
-          const existing = getStoredDeviceSyncState(uid);
-          saveDeviceSyncState(uid, {
-            status: 'synced',
-            anchorMs: existing?.anchorMs || 0,
-            syncedAtMs: Date.now(),
-            syncedFromLabel: msg.sourceLabel || undefined,
-            dismissedPrompt: true,
+          const resolvedSourceLabel = msg.sourceLabel || undefined;
+          // Wait for every in-flight disk/IndexedDB message & media write to finish before unlocking chat
+          void Promise.allSettled(pendingWrites).then(() => {
+            const existing = getStoredDeviceSyncState(uid);
+            saveDeviceSyncState(uid, {
+              status: 'synced',
+              anchorMs: existing?.anchorMs || 0,
+              syncedAtMs: Date.now(),
+              syncedFromLabel: resolvedSourceLabel,
+              dismissedPrompt: true,
+            });
+            dispatchVaultUpdated(uid);
+            onProgress({
+              phase: 'done',
+              percent: 100,
+              messageCount: finalMsgCount,
+              mediaCount: finalMediaCount,
+              convCount: finalConvCount,
+              pairCode,
+              sourceLabel: resolvedSourceLabel,
+            });
+            cleanup(true);
           });
-          onProgress({
-            phase: 'done',
-            percent: 100,
-            messageCount: finalMsgCount,
-            mediaCount: finalMediaCount,
-            convCount: finalConvCount,
-            pairCode,
-          });
-          cleanup(true);
           return;
         }
 
@@ -1348,7 +1387,7 @@ export async function startHistorySyncRequest(params: {
                 if (item.conversationId) seenConvs.add(item.conversationId);
               }
               receivedMessages += items.length;
-              void saveSerializedMessagesToLocalVault(uid, items);
+              pendingWrites.push(saveSerializedMessagesToLocalVault(uid, items));
               onProgress({
                 phase: 'transferring',
                 percent: Math.min(95, 25 + Math.round(Math.min(60, receivedMessages / 8))),
@@ -1362,7 +1401,7 @@ export async function startHistorySyncRequest(params: {
               const mime = String(parsed.mimeType || 'application/octet-stream');
               const blob = new Blob([bytes], { type: mime });
               receivedMedia += 1;
-              void saveBlobToLocalMedia(String(parsed.url), blob, mime);
+              pendingWrites.push(saveBlobToLocalMedia(String(parsed.url), blob, mime));
               onProgress({
                 phase: 'transferring',
                 percent: Math.min(97, 70 + Math.round(Math.min(25, receivedMedia * 1.5))),
@@ -1551,9 +1590,29 @@ export async function approveAndStreamHistorySync(params: {
   const { uid, signal, conversations, onProgress } = params;
   let closed = false;
   let pc: RTCPeerConnection | null = null;
+  let wakeLockSentinel: { release?: () => Promise<void> } | null = null;
+  try {
+    const wl = (navigator as unknown as { wakeLock?: { request?: (t: string) => Promise<{ release?: () => Promise<void> }> } }).wakeLock;
+    if (wl?.request) {
+      wl.request('screen')
+        .then((s) => {
+          if (closed) void s?.release?.().catch(() => {});
+          else wakeLockSentinel = s;
+        })
+        .catch(() => {});
+    }
+  } catch {
+    // ignore unsupported wakeLock
+  }
 
   const cleanup = () => {
     closed = true;
+    try {
+      void wakeLockSentinel?.release?.().catch(() => {});
+    } catch {
+      // ignore
+    }
+    wakeLockSentinel = null;
     try {
       pc?.close();
     } catch {
@@ -1576,6 +1635,22 @@ export async function approveAndStreamHistorySync(params: {
     if (closed) return cleanup;
 
     pc = new RTCPeerConnection({ iceServers });
+
+    pc.onconnectionstatechange = () => {
+      if (closed || !pc) return;
+      if (pc.connectionState === 'failed') {
+        onProgress({
+          phase: 'error',
+          percent: 0,
+          messageCount: 0,
+          mediaCount: 0,
+          convCount: 0,
+          error: 'Could not establish peer-to-peer connection.',
+          pairCode: signal.pairCode,
+        });
+        cleanup();
+      }
+    };
 
     pc.ondatachannel = (ev) => {
       const dc = ev.channel;

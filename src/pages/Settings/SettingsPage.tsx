@@ -1580,8 +1580,8 @@ export default function SettingsPage() {
                 </p>
                 <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92]">
                   {isVi
-                    ? 'Thiết bị mới sẽ không có tin nhắn cũ cho tới khi đồng bộ trực tiếp (P2P) từ máy cũ. Riêng "Tài liệu của tôi" luôn xem được ngay.'
-                    : 'New devices hide old chat history until synced directly (P2P) from an older device. "My Document" is always available.'}
+                    ? 'Hỗ trợ đồng bộ 2 chiều (P2P) giữa PC ↔ Mobile, PC ↔ PC và Mobile ↔ Mobile — không bị giới hạn 1 chiều như Zalo. Thiết bị mới ẩn tin cũ cho tới khi đồng bộ; riêng "Tài liệu của tôi" luôn xem được ngay.'
+                    : 'Supports full 2-way P2P sync across PC ↔ Mobile, PC ↔ PC, and Mobile ↔ Mobile. New devices hide older chats until synced; "My Document" is always available.'}
                 </p>
                 {syncState && (
                   <p
@@ -1616,7 +1616,7 @@ export default function SettingsPage() {
               className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#DFDFDA] dark:border-[#2C2C28] bg-[#F7F7F5] dark:bg-[#0C0C0B] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] text-xs font-semibold text-[#141413] dark:text-[#F5F4F0] transition-colors cursor-pointer shrink-0"
             >
               <RefreshCw className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
-              <span>{isVi ? 'Đồng bộ từ máy cũ' : 'Sync from old device'}</span>
+              <span>{isVi ? 'Đồng bộ từ thiết bị khác' : 'Sync from another device'}</span>
             </button>
           </div>
 
