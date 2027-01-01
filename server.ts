@@ -1836,6 +1836,117 @@ async function startServer() {
     res.json({ purged: true, removedCount });
   });
 
+  app.get('/api/admin/storage-stats', async (req, res) => {
+    const decoded = await verifyBearerToken(req);
+    if (!decoded) {
+      res.status(401).json({ message: 'Authentication required.' });
+      return;
+    }
+
+    let isCallerAdmin = false;
+    const dir = readDirectory();
+    if (dir['elecgic']?.uid === decoded.uid) {
+      isCallerAdmin = true;
+    }
+    if (!isCallerAdmin && firebaseConfig.projectId) {
+      try {
+        const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+        const resp = await fetch(
+          `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${encodeURIComponent(dbId)}/documents/usernames/elecgic`
+        );
+        if (resp.ok) {
+          const json = (await resp.json()) as { fields?: { uid?: { stringValue?: string } } };
+          isCallerAdmin = json?.fields?.uid?.stringValue === decoded.uid;
+        }
+      } catch {
+        // ignore lookup failure
+      }
+    }
+    if (!isCallerAdmin) {
+      res.status(403).json({ message: 'Administrator privileges required.' });
+      return;
+    }
+
+    const quotaBytes = 10 * 1024 * 1024 * 1024;
+    let b2Bytes = 0;
+    let b2FileCount = 0;
+    const b2Ready = isB2Configured();
+    if (b2Ready) {
+      try {
+        let b2Auth = await getB2Auth();
+        let nextFileName: string | null = null;
+        for (let page = 0; page < 5; page += 1) {
+          const listOnce = (token: string, apiUrl: string, bucketId: string) =>
+            fetch(`${apiUrl}/b2api/v3/b2_list_file_names`, {
+              method: 'POST',
+              headers: {
+                Authorization: token,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                bucketId,
+                maxFileCount: 1000,
+                ...(nextFileName ? { startFileName: nextFileName } : {}),
+              }),
+            });
+          let listResp = await listOnce(b2Auth.authorizationToken, b2Auth.apiUrl, b2Auth.bucketId);
+          if (listResp.status === 401) {
+            cachedB2Auth = null;
+            b2Auth = await getB2Auth();
+            listResp = await listOnce(b2Auth.authorizationToken, b2Auth.apiUrl, b2Auth.bucketId);
+          }
+          if (!listResp.ok) break;
+          const listData = (await listResp.json()) as {
+            files?: Array<{ contentLength?: number }>;
+            nextFileName?: string | null;
+          };
+          const items = Array.isArray(listData.files) ? listData.files : [];
+          for (const item of items) {
+            b2Bytes += Number(item.contentLength) || 0;
+            b2FileCount += 1;
+          }
+          if (!listData.nextFileName) break;
+          nextFileName = listData.nextFileName;
+        }
+      } catch {
+        // non-fatal fallback
+      }
+    }
+
+    let localBytes = 0;
+    let localFileCount = 0;
+    const walkUploads = (dirPath: string) => {
+      if (!fs.existsSync(dirPath)) return;
+      for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+        const full = path.join(dirPath, entry.name);
+        if (entry.isDirectory()) {
+          walkUploads(full);
+        } else if (entry.isFile()) {
+          try {
+            localBytes += fs.statSync(full).size;
+            localFileCount += 1;
+          } catch {
+            // ignore
+          }
+        }
+      }
+    };
+    try {
+      walkUploads(UPLOAD_ROOT);
+    } catch {
+      // ignore
+    }
+
+    res.json({
+      quotaBytes,
+      b2Configured: b2Ready,
+      b2Bytes,
+      b2FileCount,
+      localBytes,
+      localFileCount,
+    });
+  });
+
   // Wipe all Chatly data (@elecgic admin only; chunked across firestore, kv, finalize)
   app.post('/api/admin/wipe-all-data', async (req, res) => {
     const decoded = await verifyBearerToken(req);

@@ -216,6 +216,43 @@ export async function fetchUploadedFilesAdmin(maxCount = 200): Promise<UploadedF
   }
 }
 
+export const SERVER_MEDIA_QUOTA_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB
+
+export interface AdminStorageStats {
+  quotaBytes: number;
+  b2Configured: boolean;
+  b2Bytes: number;
+  b2FileCount: number;
+  localBytes: number;
+  localFileCount: number;
+}
+
+export async function fetchAdminStorageStats(): Promise<AdminStorageStats | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  try {
+    const idToken = await user.getIdToken();
+    const resp = await fetch('/api/admin/storage-stats', {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as Partial<AdminStorageStats>;
+    return {
+      quotaBytes:
+        typeof data.quotaBytes === 'number' && data.quotaBytes > 0
+          ? data.quotaBytes
+          : SERVER_MEDIA_QUOTA_BYTES,
+      b2Configured: Boolean(data.b2Configured),
+      b2Bytes: Math.max(0, Number(data.b2Bytes) || 0),
+      b2FileCount: Math.max(0, Number(data.b2FileCount) || 0),
+      localBytes: Math.max(0, Number(data.localBytes) || 0),
+      localFileCount: Math.max(0, Number(data.localFileCount) || 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchAdminLogs(maxCount = 100): Promise<AdminAuditLog[]> {
   try {
     const q = query(

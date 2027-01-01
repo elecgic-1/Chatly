@@ -61,6 +61,7 @@ import {
   deleteUploadedFileAdmin,
   fetchAdminConfig,
   fetchAdminLogs,
+  fetchAdminStorageStats,
   fetchAllUsersAdmin,
   fetchBannedUsersAdmin,
   fetchCallsCountAdmin,
@@ -77,6 +78,7 @@ import {
   sanitizeNoticeParam,
   saveAdminConfig,
   sendBroadcastNotificationAdmin,
+  SERVER_MEDIA_QUOTA_BYTES,
   setBuildLockAdmin,
   setBuildLocksBatchAdmin,
   setUserUnlimitedNameChangeAdmin,
@@ -84,6 +86,7 @@ import {
   unbanUserAdmin,
   upsertDesktopBuildAdmin,
   wipeAllChatlyDataAdmin,
+  type AdminStorageStats,
   type WipeAllDataProgress,
 } from '../../services/admin/adminService';
 import {
@@ -161,6 +164,7 @@ export function AdminPage() {
   const [banTick, setBanTick] = useState(0);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [files, setFiles] = useState<UploadedFileRecord[]>([]);
+  const [serverStorageStats, setServerStorageStats] = useState<AdminStorageStats | null>(null);
   const [logs, setLogs] = useState<AdminAuditLog[]>([]);
   const [reports, setReports] = useState<UserReportRecord[]>([]);
   const [desktopBuilds, setDesktopBuilds] = useState<DesktopBuildRecord[]>([]);
@@ -274,7 +278,7 @@ export function AdminPage() {
     if (isManualRefresh) setRefreshing(true);
     else setLoading(true);
     try {
-      const [u, b, c, f, l, calls, cfg, dels, rpts, builds] = await Promise.all([
+      const [u, b, c, f, l, calls, cfg, dels, rpts, builds, srvStorage] = await Promise.all([
         fetchAllUsersAdmin(150),
         fetchBannedUsersAdmin(),
         fetchConversationsAdmin(200),
@@ -285,6 +289,7 @@ export function AdminPage() {
         fetchAllAccountDeletionsAdmin(),
         fetchUserReportsAdmin(200).catch(() => [] as UserReportRecord[]),
         fetchDesktopBuildsAdmin(200).catch(() => [] as DesktopBuildRecord[]),
+        fetchAdminStorageStats().catch(() => null),
       ]);
       const activeBans = b.filter((rec) => isBanActive(rec));
       const expiredBans = b.filter((rec) => !isBanActive(rec));
@@ -313,6 +318,7 @@ export function AdminPage() {
       setBanned(activeBans);
       setDeletions(activeDels);
       setFiles(f);
+      setServerStorageStats(srvStorage);
       setLogs(l);
       setReports(rpts);
       setDesktopBuilds(builds);
@@ -1421,7 +1427,30 @@ export function AdminPage() {
     { group: 'platform', id: 'system', label: t('admin.navSystem'), icon: HardDrive, count: stats.totalFiles },
   ];
 
-  const storagePercent = Math.min(100, (stats.totalStorageBytes / (500 * 1024 * 1024)) * 100);
+  const totalQuotaBytes = serverStorageStats?.quotaBytes || SERVER_MEDIA_QUOTA_BYTES;
+  const backendUsedBytes = serverStorageStats
+    ? serverStorageStats.b2Configured
+      ? serverStorageStats.b2Bytes
+      : serverStorageStats.localBytes
+    : 0;
+  const backendFileCount = serverStorageStats
+    ? serverStorageStats.b2Configured
+      ? serverStorageStats.b2FileCount
+      : serverStorageStats.localFileCount
+    : 0;
+  const usedStorageBytes = stats.totalStorageBytes + backendUsedBytes;
+  const freeStorageBytes = Math.max(0, totalQuotaBytes - usedStorageBytes);
+  const storagePercent =
+    totalQuotaBytes > 0 ? Math.min(100, (usedStorageBytes / totalQuotaBytes) * 100) : 0;
+  const storagePercentLabel =
+    usedStorageBytes <= 0
+      ? '0%'
+      : storagePercent < 0.01
+        ? '< 0.01%'
+        : storagePercent < 1
+          ? `${storagePercent.toFixed(2)}%`
+          : `${storagePercent.toFixed(1)}%`;
+  const totalTrackedFiles = stats.totalFiles + backendFileCount;
   const currentTitle = navItems.find((item) => item.id === section)?.label || '';
 
   return (
@@ -1596,8 +1625,10 @@ export function AdminPage() {
                       },
                       {
                         label: t('admin.mediaStorage'),
-                        value: formatFileSize(stats.totalStorageBytes),
-                        sub: `${stats.totalFiles} ${t('admin.tabStorage').toLowerCase()}`,
+                        value: formatFileSize(usedStorageBytes),
+                        sub: `${storagePercentLabel} / ${formatFileSize(totalQuotaBytes)} · ${
+                          isVi ? 'Còn trống' : 'Free'
+                        } ${formatFileSize(freeStorageBytes)}`,
                         icon: HardDrive,
                         accent: 'text-[#6E6E68] dark:text-[#9A9A92]',
                       },
@@ -2976,13 +3007,29 @@ export function AdminPage() {
                   {systemSubTab === 'storage' ? (
                     <div className="rounded-2xl border border-[#DFDFDA] dark:border-[#242421] bg-[#FFFFFF] dark:bg-[#141413] p-5 space-y-4">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div>
+                        <div className="space-y-1">
                           <p className="text-xs text-[#6E6E68] dark:text-[#9A9A92]">
                             {t('admin.totalUsage')}
                           </p>
-                          <p className="font-display text-xl font-semibold tabular-nums">
-                            {formatFileSize(stats.totalStorageBytes)}
-                          </p>
+                          <div className="flex flex-wrap items-baseline gap-2.5">
+                            <p className="font-display text-xl font-semibold tabular-nums">
+                              {formatFileSize(usedStorageBytes)}
+                            </p>
+                            <span className="text-xs font-mono text-[#6E6E68] dark:text-[#9A9A92] tabular-nums">
+                              / {formatFileSize(totalQuotaBytes)}
+                            </span>
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-md font-mono text-[11px] font-semibold tabular-nums ${
+                                storagePercent >= 90
+                                  ? 'bg-rose-500/12 text-rose-600 dark:text-rose-400'
+                                  : storagePercent >= 75
+                                    ? 'bg-amber-500/12 text-amber-600 dark:text-amber-400'
+                                    : 'bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60A5FA]'
+                              }`}
+                            >
+                              {storagePercentLabel} {isVi ? 'đã sử dụng' : 'used'}
+                            </span>
+                          </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#F4F4F1] dark:bg-[#0C0C0B]">
                           {(['all', 'avatars', 'conversations', 'groups'] as const).map((f) => (
@@ -3002,11 +3049,49 @@ export function AdminPage() {
                         </div>
                       </div>
 
-                      <div className="h-1.5 w-full rounded-full bg-[#EFEFEC] dark:bg-[#242421] overflow-hidden">
-                        <div
-                          className="h-full bg-[#2563EB] dark:bg-[#60A5FA] transition-all"
-                          style={{ width: `${Math.max(1, storagePercent)}%` }}
-                        />
+                      <div className="space-y-2.5">
+                        <div className="h-2 w-full rounded-full bg-[#EFEFEC] dark:bg-[#242421] overflow-hidden">
+                          <div
+                            className={`h-full transition-all ${
+                              storagePercent >= 90
+                                ? 'bg-rose-500'
+                                : storagePercent >= 75
+                                  ? 'bg-amber-500'
+                                  : 'bg-[#2563EB] dark:bg-[#60A5FA]'
+                            }`}
+                            style={{ width: usedStorageBytes > 0 ? `${Math.max(1, storagePercent)}%` : '0%' }}
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div className="rounded-xl border border-[#ECECE7] dark:border-[#242421] bg-[#F8F8F5] dark:bg-[#10100F] px-3.5 py-2.5">
+                            <p className="text-[11px] text-[#6E6E68] dark:text-[#9A9A92]">
+                              {isVi ? 'Tổng dung lượng' : 'Total capacity'}
+                            </p>
+                            <p className="font-display text-sm font-semibold tabular-nums mt-0.5">
+                              {formatFileSize(totalQuotaBytes)}
+                            </p>
+                          </div>
+                          <div className="rounded-xl border border-[#ECECE7] dark:border-[#242421] bg-[#F8F8F5] dark:bg-[#10100F] px-3.5 py-2.5">
+                            <p className="text-[11px] text-[#6E6E68] dark:text-[#9A9A92]">
+                              {isVi ? 'Dung lượng còn trống' : 'Available free'}
+                            </p>
+                            <p className="font-display text-sm font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
+                              {formatFileSize(freeStorageBytes)}
+                            </p>
+                          </div>
+                          <div className="rounded-xl border border-[#ECECE7] dark:border-[#242421] bg-[#F8F8F5] dark:bg-[#10100F] px-3.5 py-2.5">
+                            <p className="text-[11px] text-[#6E6E68] dark:text-[#9A9A92]">
+                              {isVi ? 'Tỉ lệ đã sử dụng' : 'Used percentage'}
+                            </p>
+                            <p className="font-display text-sm font-semibold tabular-nums mt-0.5">
+                              {storagePercentLabel}{' '}
+                              <span className="font-mono text-[11px] font-normal text-[#85847E]">
+                                ({totalTrackedFiles} {t('admin.tabStorage').toLowerCase()})
+                              </span>
+                            </p>
+                          </div>
+                        </div>
                       </div>
 
                       {filteredFiles.length === 0 ? (

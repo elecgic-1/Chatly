@@ -2690,6 +2690,101 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
     return jsonResponse({ purged: true, removedCount });
   }
 
+  // GET /api/admin/storage-stats (@elecgic admin only; reports real B2 bucket bytes vs 10 GB quota)
+  if (method === 'GET' && path === '/api/admin/storage-stats') {
+    const decoded = await verifyBearerToken(request, env);
+    if (!decoded) return jsonResponse({ message: 'Authentication required.' }, 401);
+
+    const kv = env.CHATLY_KV;
+    const prefix = kvDirPrefix(env);
+    let isCallerAdmin = false;
+    if (kv) {
+      const adminDir = await getDirEntry(kv, 'elecgic', prefix);
+      if (adminDir?.uid === decoded.uid) isCallerAdmin = true;
+    }
+    if (!isCallerAdmin) {
+      const { projectId, databaseId } = getFirebaseMeta(env);
+      if (projectId) {
+        try {
+          const adminDocUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/usernames/elecgic`;
+          const resp = await fetch(adminDocUrl);
+          if (resp.ok) {
+            const json = (await resp.json()) as { fields?: { uid?: { stringValue?: string } } };
+            isCallerAdmin = json?.fields?.uid?.stringValue === decoded.uid;
+          }
+        } catch {
+          // ignore lookup failure
+        }
+      }
+    }
+    if (!isCallerAdmin) {
+      return jsonResponse({ message: 'Administrator privileges required.' }, 403);
+    }
+
+    const quotaBytes = 10 * 1024 * 1024 * 1024;
+    if (!isB2Configured(env)) {
+      return jsonResponse({
+        quotaBytes,
+        b2Configured: false,
+        b2Bytes: 0,
+        b2FileCount: 0,
+        localBytes: 0,
+        localFileCount: 0,
+      });
+    }
+
+    let b2Bytes = 0;
+    let b2FileCount = 0;
+    try {
+      let b2Auth = await getB2Auth(env);
+      let nextFileName: string | null = null;
+      for (let page = 0; page < 5; page += 1) {
+        const listOnce = (token: string, apiUrl: string, bucketId: string) =>
+          fetch(`${apiUrl}/b2api/v3/b2_list_file_names`, {
+            method: 'POST',
+            headers: {
+              Authorization: token,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              bucketId,
+              maxFileCount: 1000,
+              ...(nextFileName ? { startFileName: nextFileName } : {}),
+            }),
+          });
+        let listResp = await listOnce(b2Auth.authorizationToken, b2Auth.apiUrl, b2Auth.bucketId);
+        if (listResp.status === 401) {
+          cachedB2Auth = null;
+          b2Auth = await getB2Auth(env);
+          listResp = await listOnce(b2Auth.authorizationToken, b2Auth.apiUrl, b2Auth.bucketId);
+        }
+        if (!listResp.ok) break;
+        const listData = (await listResp.json()) as {
+          files?: Array<{ contentLength?: number }>;
+          nextFileName?: string | null;
+        };
+        const items = Array.isArray(listData.files) ? listData.files : [];
+        for (const item of items) {
+          b2Bytes += Number(item.contentLength) || 0;
+          b2FileCount += 1;
+        }
+        if (!listData.nextFileName) break;
+        nextFileName = listData.nextFileName;
+      }
+    } catch {
+      // non-fatal B2 stats fallback
+    }
+
+    return jsonResponse({
+      quotaBytes,
+      b2Configured: true,
+      b2Bytes,
+      b2FileCount,
+      localBytes: 0,
+      localFileCount: 0,
+    });
+  }
+
   // POST /api/admin/wipe-all-data (@elecgic admin only; chunked across firestore, kv, finalize)
   if (method === 'POST' && path === '/api/admin/wipe-all-data') {
     const decoded = await verifyBearerToken(request, env);
