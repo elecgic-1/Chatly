@@ -50,11 +50,13 @@ import { LogoutConfirmModal } from '../../components/common/LogoutConfirmModal';
 import {
   cleanupDeliveredMessagesFromServer,
   filterMessagesBySyncState,
+  getDeviceLogoutAtMs,
   getStoredDeviceSyncState,
   loadConversationMessagesFromLocalVault,
   mergeMessagesWithLocalVault,
   resolveDeviceSyncState,
   saveMessagesToLocalVault,
+  syncLatestMessagesAfterLogin,
   type DeviceSyncState,
 } from '../../services/sync/deviceSyncService';
 import {
@@ -172,6 +174,7 @@ export default function MainChatPage() {
   const [forceOpenSyncModal, setForceOpenSyncModal] = useState(false);
   const [logoutModalOpen, setLogoutModalOpen] = useState(false);
   const [vaultMessages, setVaultMessages] = useState<ChatMessage[]>([]);
+  const catchupRanForUidRef = useRef<string>('');
   const syncStateRef = useRef<DeviceSyncState | null>(syncState);
   syncStateRef.current = syncState;
 
@@ -593,6 +596,35 @@ export default function MainChatPage() {
       window.removeEventListener('chatly:device-sync-state-change', onSyncEvent);
     };
   }, [profile?.uid]);
+
+  // Auto catch-up sync latest messages when a previously logged-in device logs back in after normal logout
+  useEffect(() => {
+    const uid = profile?.uid;
+    if (!uid || conversations.length === 0) return;
+    if (!syncState || syncState.status === 'pending_sync') return;
+    if (catchupRanForUidRef.current === uid) return;
+    if (getDeviceLogoutAtMs(uid) <= 0) return;
+
+    catchupRanForUidRef.current = uid;
+    let cancelled = false;
+    syncLatestMessagesAfterLogin(uid, conversationsRef.current)
+      .then((res) => {
+        if (cancelled || res.syncedMessages <= 0) return;
+        showToastRef.current(
+          languageRef.current === 'vi'
+            ? `Đã tự động đồng bộ ${res.syncedMessages} tin nhắn mới nhất.`
+            : `Auto-synced ${res.syncedMessages} latest messages.`,
+          'success'
+        );
+      })
+      .catch(() => {
+        catchupRanForUidRef.current = '';
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [profile?.uid, syncState?.status, conversations.length]);
 
   // Load synced local history vault for the active conversation (and refresh on backup restore/clear)
   useEffect(() => {

@@ -27,7 +27,7 @@ import {
   removeCurrentDeviceSession,
   setPresenceStatus,
 } from '../users/userService';
-import { clearLocalMessageVault } from '../sync/deviceSyncService';
+import { clearLocalMessageVault, markDeviceLoggedOut } from '../sync/deviceSyncService';
 import { clearLocalMediaVault } from '../storage/localMediaCache';
 import { clearResolvedMediaMemoryCache } from '../storage/firestoreFileStore';
 import {
@@ -738,6 +738,9 @@ export async function logoutCurrentUser(options?: LogoutOptions): Promise<void> 
   const clearLocalData = Boolean(options?.clearLocalData);
   const uid = auth.currentUser?.uid;
   if (uid) {
+    if (!clearLocalData) {
+      markDeviceLoggedOut(uid);
+    }
     await Promise.allSettled([
       setPresenceStatus(uid, false),
       removeCurrentDeviceSession(uid),
@@ -773,6 +776,7 @@ export async function logoutCurrentUser(options?: LogoutOptions): Promise<void> 
           if (
             (uid && k.startsWith(`chatly_device_sync_state_${uid}_`)) ||
             (uid && k.startsWith(`chatly_new_session_flag_${uid}_`)) ||
+            (uid && k.startsWith(`chatly_device_logout_at_${uid}_`)) ||
             k.startsWith('chatly_draft_') ||
             k.startsWith('chatly_media_') ||
             (!isDesktop && k === 'chatly_device_session_id')

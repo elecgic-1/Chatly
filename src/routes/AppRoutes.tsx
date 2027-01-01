@@ -8,6 +8,7 @@ import { logoutCurrentUser } from '../services/auth/authService';
 import { formatBanDurationRemaining, isBanActive } from '../services/admin/adminService';
 import { isDeletionExpired } from '../services/users/accountDeletionService';
 import { DeletionNoticeModal } from '../components/common/DeletionNoticeModal';
+import { isDesktopAppClient } from '../services/users/userService';
 import type { BannedUserRecord } from '../types/chatly';
 
 const LandingPage = lazy(() => import('../pages/LandingPage/LandingPage'));
@@ -249,6 +250,7 @@ function GuestOnlyRoute({
 
 export function AppRoutes() {
   const navigate = useNavigate();
+  const isDesktop = isDesktopAppClient();
 
   useEffect(() => {
     const onNavigate = (event: Event) => {
@@ -275,8 +277,8 @@ export function AppRoutes() {
         <Route
           path="/"
           element={
-            <GuestOnlyRoute>
-              <LandingPage />
+            <GuestOnlyRoute allowDuringClosed={isDesktop}>
+              {isDesktop ? <Navigate to="/login" replace /> : <LandingPage />}
             </GuestOnlyRoute>
           }
         />

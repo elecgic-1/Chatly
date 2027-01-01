@@ -1,4 +1,5 @@
 import {
+  arrayUnion,
   collection,
   deleteField,
   doc,
@@ -115,10 +116,43 @@ export function saveDeviceSyncState(uid: string, state: DeviceSyncState): void {
 }
 
 const NEW_SESSION_FLAG_PREFIX = 'chatly_new_session_flag_';
+const LOGOUT_AT_PREFIX = 'chatly_device_logout_at_';
 const EXISTING_SESSION_GRACE_MS = 2 * 60 * 1000; // 2 minutes
 
 function getNewSessionFlagKey(uid: string, sessionId = getCurrentSessionId()): string {
   return `${NEW_SESSION_FLAG_PREFIX}${uid}_${sessionId}`;
+}
+
+function getLogoutAtStorageKey(uid: string, sessionId = getCurrentSessionId()): string {
+  return `${LOGOUT_AT_PREFIX}${uid}_${sessionId}`;
+}
+
+export function markDeviceLoggedOut(uid: string, sessionId = getCurrentSessionId()): void {
+  if (typeof window === 'undefined' || !uid || !sessionId) return;
+  try {
+    window.localStorage.setItem(getLogoutAtStorageKey(uid, sessionId), String(Date.now()));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getDeviceLogoutAtMs(uid: string, sessionId = getCurrentSessionId()): number {
+  if (typeof window === 'undefined' || !uid || !sessionId) return 0;
+  try {
+    const raw = Number(window.localStorage.getItem(getLogoutAtStorageKey(uid, sessionId)));
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function clearDeviceLogoutMarker(uid: string, sessionId = getCurrentSessionId()): void {
+  if (typeof window === 'undefined' || !uid || !sessionId) return;
+  try {
+    window.localStorage.removeItem(getLogoutAtStorageKey(uid, sessionId));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 /**
@@ -164,6 +198,7 @@ export async function resolveDeviceSyncState(uid: string): Promise<DeviceSyncSta
   const existing = getStoredDeviceSyncState(uid);
 
   if (existing && (existing.status === 'trusted' || existing.status === 'synced')) {
+    clearNewSessionFlag(uid, currentSessionId);
     return existing;
   }
 
@@ -1016,6 +1051,157 @@ export async function runFullServerRelayCleanup(
   }
 
   return { deletedCount: totalDeleted, scannedConvs: targetConvs.length };
+}
+
+// ---------------------------------------------------------------------------
+// Auto catch-up sync when a previously logged-in device logs back in after
+// a normal logout (kept local vault, cleared session on logout).
+// Pulls only conversations that may have newer messages, saves them to the
+// local vault, and marks deliveredTo (without touching unreadCount / readBy).
+// ---------------------------------------------------------------------------
+const catchupInFlightByUid = new Map<string, Promise<{ syncedMessages: number; syncedConvs: number; hadLogoutMarker: boolean }>>();
+
+export async function syncLatestMessagesAfterLogin(
+  uid: string,
+  conversations: Conversation[],
+  options?: { force?: boolean }
+): Promise<{ syncedMessages: number; syncedConvs: number; hadLogoutMarker: boolean }> {
+  const force = Boolean(options?.force);
+  const logoutAtMs = getDeviceLogoutAtMs(uid);
+  const hadLogoutMarker = logoutAtMs > 0;
+
+  if (!uid || !conversations.length || (!force && !hadLogoutMarker)) {
+    return { syncedMessages: 0, syncedConvs: 0, hadLogoutMarker };
+  }
+
+  const syncState = getStoredDeviceSyncState(uid);
+  if (!syncState || syncState.status === 'pending_sync') {
+    return { syncedMessages: 0, syncedConvs: 0, hadLogoutMarker };
+  }
+
+  const existingFlight = catchupInFlightByUid.get(uid);
+  if (existingFlight) return existingFlight;
+
+  const task = (async () => {
+    let syncedMessages = 0;
+    let syncedConvs = 0;
+    let savedAny = false;
+
+    try {
+      const localItems = await loadAllMessagesFromLocalVault(uid);
+      const localIdsByConv = new Map<string, Set<string>>();
+      const latestLocalMsByConv = new Map<string, number>();
+
+      for (const item of localItems) {
+        if (!item.conversationId || !item.id) continue;
+        let ids = localIdsByConv.get(item.conversationId);
+        if (!ids) {
+          ids = new Set<string>();
+          localIdsByConv.set(item.conversationId, ids);
+        }
+        ids.add(item.id);
+        const ms = item.createdAtMs || 0;
+        const prev = latestLocalMsByConv.get(item.conversationId) || 0;
+        if (ms > prev) latestLocalMsByConv.set(item.conversationId, ms);
+      }
+
+      const targetConvs = [...conversations]
+        .filter((c) => !c.directKey?.startsWith('mydoc_'))
+        .sort((a, b) => toMillisSafe(b.lastMessageAt) - toMillisSafe(a.lastMessageAt))
+        .slice(0, 25);
+
+      const skewBufferMs = 60_000;
+
+      for (const conv of targetConvs) {
+        const convLastMs = toMillisSafe(conv.lastMessageAt);
+        const latestLocalMs = latestLocalMsByConv.get(conv.id) || 0;
+
+        // Skip conversations with zero activity since logout if local vault is already up-to-date
+        if (
+          !force &&
+          logoutAtMs > 0 &&
+          convLastMs > 0 &&
+          convLastMs < logoutAtMs - skewBufferMs &&
+          latestLocalMs >= convLastMs - 5_000
+        ) {
+          continue;
+        }
+
+        try {
+          const snap = await getDocs(
+            query(
+              collection(db, 'conversations', conv.id, 'messages'),
+              orderBy('createdAt', 'desc'),
+              limit(40)
+            )
+          );
+          if (snap.empty) continue;
+
+          const items = snap.docs
+            .map((d) => ({
+              ...(d.data() as Omit<ChatMessage, 'id'>),
+              id: d.id,
+            }))
+            .sort((a, b) => toMillisSafe(a.createdAt) - toMillisSafe(b.createdAt));
+
+          const existingIds = localIdsByConv.get(conv.id);
+          const newlyAddedCount = items.reduce(
+            (count, m) => (m.id && !existingIds?.has(m.id) ? count + 1 : count),
+            0
+          );
+
+          const saved = await saveMessagesToLocalVault(uid, conv.id, items);
+          if (saved) {
+            savedAny = true;
+            if (newlyAddedCount > 0) {
+              syncedMessages += newlyAddedCount;
+              syncedConvs += 1;
+            }
+          }
+
+          // Mark received messages as delivered only (never alter unreadCount or readBy)
+          const needsDelivery = items.filter(
+            (m) =>
+              m.id &&
+              !m.pending &&
+              m.senderId !== uid &&
+              !(Array.isArray(m.deliveredTo) && m.deliveredTo.includes(uid))
+          );
+          if (needsDelivery.length > 0) {
+            const batch = writeBatch(db);
+            for (const m of needsDelivery.slice(0, 40)) {
+              batch.update(doc(db, 'conversations', conv.id, 'messages', m.id), {
+                deliveredTo: arrayUnion(uid),
+                updatedAt: serverTimestamp(),
+              });
+            }
+            await batch.commit().catch(() => {});
+          }
+        } catch {
+          // continue syncing other conversations if one fails
+        }
+      }
+
+      clearDeviceLogoutMarker(uid);
+      const curState = getStoredDeviceSyncState(uid);
+      if (curState && curState.status !== 'pending_sync') {
+        saveDeviceSyncState(uid, {
+          ...curState,
+          syncedAtMs: Date.now(),
+        });
+      }
+      if (savedAny) {
+        dispatchVaultUpdated(uid);
+      }
+    } finally {
+      catchupInFlightByUid.delete(uid);
+    }
+
+    return { syncedMessages, syncedConvs, hadLogoutMarker };
+  })();
+
+  catchupInFlightByUid.set(uid, task);
+  return task;
 }
 
 export function filterMessagesBySyncState(
