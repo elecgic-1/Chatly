@@ -27,6 +27,9 @@ import {
   removeCurrentDeviceSession,
   setPresenceStatus,
 } from '../users/userService';
+import { clearLocalMessageVault } from '../sync/deviceSyncService';
+import { clearLocalMediaVault } from '../storage/localMediaCache';
+import { clearResolvedMediaMemoryCache } from '../storage/firestoreFileStore';
 import {
   ensurePrimaryAccountProfile,
 } from '../users/accountProfilesService';
@@ -727,7 +730,12 @@ export async function changePasswordWithOtp(params: {
   }
 }
 
-export async function logoutCurrentUser(): Promise<void> {
+export interface LogoutOptions {
+  clearLocalData?: boolean;
+}
+
+export async function logoutCurrentUser(options?: LogoutOptions): Promise<void> {
+  const clearLocalData = Boolean(options?.clearLocalData);
   const uid = auth.currentUser?.uid;
   if (uid) {
     await Promise.allSettled([
@@ -735,5 +743,56 @@ export async function logoutCurrentUser(): Promise<void> {
       removeCurrentDeviceSession(uid),
     ]);
   }
+
+  if (clearLocalData) {
+    clearResolvedMediaMemoryCache();
+
+    const tasks: Promise<unknown>[] = [clearLocalMediaVault()];
+    if (uid) {
+      tasks.push(clearLocalMessageVault(uid));
+    }
+    if (typeof caches !== 'undefined') {
+      tasks.push(
+        caches
+          .keys()
+          .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+          .catch(() => {})
+      );
+    }
+    if (typeof window !== 'undefined' && typeof window.chatlyDesktop?.clearCache === 'function') {
+      tasks.push(window.chatlyDesktop.clearCache().catch(() => {}));
+    }
+    await Promise.allSettled(tasks);
+
+    if (typeof window !== 'undefined') {
+      try {
+        const isDesktop = Boolean(window.chatlyDesktop?.isDesktop);
+        const toRemove: string[] = [];
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const k = window.localStorage.key(i) || '';
+          if (
+            (uid && k.startsWith(`chatly_device_sync_state_${uid}_`)) ||
+            (uid && k.startsWith(`chatly_new_session_flag_${uid}_`)) ||
+            k.startsWith('chatly_draft_') ||
+            k.startsWith('chatly_media_') ||
+            (!isDesktop && k === 'chatly_device_session_id')
+          ) {
+            toRemove.push(k);
+          }
+        }
+        toRemove.forEach((k) => window.localStorage.removeItem(k));
+      } catch {
+        // ignore storage errors
+      }
+      try {
+        if (!window.chatlyDesktop?.isDesktop) {
+          window.sessionStorage.removeItem('chatly_device_session_id');
+        }
+      } catch {
+        // ignore sessionStorage errors
+      }
+    }
+  }
+
   await signOut(auth);
 }

@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { QuickRepliesModal } from '../../components/chat/QuickRepliesModal';
+import { LogoutConfirmModal } from '../../components/common/LogoutConfirmModal';
 import {
   getAutoDndOnScreenShare,
   setAutoDndOnScreenShare,
@@ -207,6 +208,7 @@ export default function SettingsPage() {
   const [cleaningRelay, setCleaningRelay] = useState(false);
   const [clearVaultModalOpen, setClearVaultModalOpen] = useState(false);
   const [clearingVault, setClearingVault] = useState(false);
+  const [logoutModalOpen, setLogoutModalOpen] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
   // Permanent account deletion modal state
@@ -2039,10 +2041,7 @@ export default function SettingsPage() {
             </div>
             <button
               type="button"
-              onClick={async () => {
-                await logoutCurrentUser();
-                navigate('/login', { replace: true });
-              }}
+              onClick={() => setLogoutModalOpen(true)}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <LogOut className="w-4 h-4" />
@@ -2257,6 +2256,16 @@ export default function SettingsPage() {
           </div>,
           document.body
         )}
+
+      <LogoutConfirmModal
+        open={logoutModalOpen}
+        onClose={() => setLogoutModalOpen(false)}
+        onConfirm={async ({ clearLocalData }) => {
+          await logoutCurrentUser({ clearLocalData });
+          setLogoutModalOpen(false);
+          navigate('/login', { replace: true });
+        }}
+      />
     </div>
   );
 }

@@ -46,6 +46,7 @@ import { ReportUserModal } from '../../components/chat/ReportUserModal';
 import { GlobalSearchModal } from '../../components/chat/GlobalSearchModal';
 import { DeviceSyncController } from '../../components/sync/DeviceSyncController';
 import { HiddenChatPinModal } from '../../components/common/HiddenChatPinModal';
+import { LogoutConfirmModal } from '../../components/common/LogoutConfirmModal';
 import {
   cleanupDeliveredMessagesFromServer,
   filterMessagesBySyncState,
@@ -169,6 +170,7 @@ export default function MainChatPage() {
     profile?.uid ? getStoredDeviceSyncState(profile.uid) : null
   );
   const [forceOpenSyncModal, setForceOpenSyncModal] = useState(false);
+  const [logoutModalOpen, setLogoutModalOpen] = useState(false);
   const [vaultMessages, setVaultMessages] = useState<ChatMessage[]>([]);
   const syncStateRef = useRef<DeviceSyncState | null>(syncState);
   syncStateRef.current = syncState;
@@ -984,10 +986,7 @@ export default function MainChatPage() {
 
           <button
             type="button"
-            onClick={async () => {
-              await logoutCurrentUser();
-              navigate('/login', { replace: true });
-            }}
+            onClick={() => setLogoutModalOpen(true)}
             title={t('common.logOut')}
             aria-label={t('common.logOut')}
             className="p-2 rounded-xl text-[#6E6E68] dark:text-[#9A9A92] hover:bg-rose-50 dark:hover:bg-rose-950/30 hover:text-rose-600 transition-colors cursor-pointer"
@@ -1838,6 +1837,16 @@ export default function MainChatPage() {
           </div>
         </div>
       )}
+
+      <LogoutConfirmModal
+        open={logoutModalOpen}
+        onClose={() => setLogoutModalOpen(false)}
+        onConfirm={async ({ clearLocalData }) => {
+          await logoutCurrentUser({ clearLocalData });
+          setLogoutModalOpen(false);
+          navigate('/login', { replace: true });
+        }}
+      />
     </div>
   );
 }
