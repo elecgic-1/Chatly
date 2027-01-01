@@ -46,6 +46,7 @@ import { ConfirmModal } from '../../components/common/ConfirmModal';
 import { UpdatePromptModal } from '../../components/common/UpdateNotifier';
 import { UserDetailModal } from '../../components/admin/UserDetailModal';
 import { AdminChatViewer } from '../../components/admin/AdminChatViewer';
+import { AdminCommandBar } from '../../components/admin/AdminCommandBar';
 import { formatFileSize } from '../../utils/validation';
 import { logoutCurrentUser } from '../../services/auth/authService';
 import { isUserEffectivelyOnline } from '../../services/friends/friendService';
@@ -1545,6 +1546,7 @@ export function AdminPage() {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              <AdminCommandBar onCommandSuccess={() => void loadAll(true)} />
               <button
                 type="button"
                 onClick={() => loadAll(true)}

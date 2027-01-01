@@ -47,6 +47,7 @@ import { GlobalSearchModal } from '../../components/chat/GlobalSearchModal';
 import { DeviceSyncController } from '../../components/sync/DeviceSyncController';
 import { HiddenChatPinModal } from '../../components/common/HiddenChatPinModal';
 import { LogoutConfirmModal } from '../../components/common/LogoutConfirmModal';
+import { AdminCommandBar } from '../../components/admin/AdminCommandBar';
 import {
   cleanupDeliveredMessagesFromServer,
   filterMessagesBySyncState,
@@ -929,7 +930,11 @@ export default function MainChatPage() {
         </div>
 
         {/* Center: Command Search Trigger + Global Message Search */}
-        <div className="flex items-center gap-1.5 w-full max-w-[390px]">
+        <div
+          className={`flex items-center gap-1.5 w-full min-w-0 ${
+            isAdmin ? 'max-w-[300px] xl:max-w-[360px]' : 'max-w-[390px]'
+          }`}
+        >
           <button
             type="button"
             onClick={() => {
@@ -996,15 +1001,18 @@ export default function MainChatPage() {
           </button>
 
           {isAdmin && (
-            <Link
-              to="/admin"
-              title={t('nav.adminPanel')}
-              aria-label={t('nav.adminPanel')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60A5FA] hover:bg-[#2563EB]/18 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
-            >
-              <Shield className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">{t('common.admin')}</span>
-            </Link>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <AdminCommandBar />
+              <Link
+                to="/admin"
+                title={t('nav.adminPanel')}
+                aria-label={t('nav.adminPanel')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60A5FA] hover:bg-[#2563EB]/18 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">{t('common.admin')}</span>
+              </Link>
+            </div>
           )}
 
           <Link

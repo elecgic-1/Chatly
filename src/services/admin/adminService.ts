@@ -15,6 +15,7 @@ import {
   setDoc,
   Timestamp,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase/config';
@@ -1365,3 +1366,95 @@ export async function wipeAllChatlyDataAdmin(params: {
   };
 }
 
+export async function resolveUserByUsernameAdmin(
+  rawUsername: string
+): Promise<UserPublicProfile | null> {
+  const cleanLower = rawUsername.trim().replace(/^@+/, '').toLowerCase();
+  if (!cleanLower || !/^[a-z0-9_]{3,24}$/.test(cleanLower)) {
+    return null;
+  }
+  try {
+    const usernameSnap = await getDoc(doc(db, 'usernames', cleanLower));
+    if (usernameSnap.exists()) {
+      const uid = usernameSnap.data()?.uid;
+      if (typeof uid === 'string' && uid) {
+        const userSnap = await getDoc(doc(db, 'users', uid));
+        if (userSnap.exists()) {
+          return userSnap.data() as UserPublicProfile;
+        }
+      }
+    }
+    const q = query(
+      collection(db, 'users'),
+      where('usernameLowercase', '==', cleanLower),
+      limit(1)
+    );
+    const snap = await getDocs(q);
+    if (!snap.empty) {
+      return snap.docs[0].data() as UserPublicProfile;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export interface ReleaseSyncSummary {
+  syncedBuildsCount: number;
+  githubBuildsCount: number;
+  latestRelease: LatestDesktopReleaseInfo;
+  publishedUpdated: boolean;
+}
+
+export async function syncLatestReleaseFromGithubAdmin(
+  actorUid: string
+): Promise<ReleaseSyncSummary> {
+  const [cfg, existingBuilds] = await Promise.all([
+    fetchAdminConfig(),
+    fetchDesktopBuildsAdmin(200),
+  ]);
+
+  const [buildsRes, latestRelease] = await Promise.all([
+    syncDesktopBuildsFromGithubAdmin(actorUid, existingBuilds),
+    fetchLatestDesktopRelease(cfg.desktopDownloadUrl, { latestOnly: true }),
+  ]);
+
+  let publishedUpdated = false;
+  const nextVer = (latestRelease.version || '').trim().replace(/^v/i, '');
+  const nextCode = sanitizeNoticeParam(latestRelease.buildCode);
+  const nextUrl = (latestRelease.downloadUrl || cfg.desktopDownloadUrl || '').trim();
+
+  if (latestRelease.source === 'github' && nextVer && nextCode) {
+    await upsertDesktopBuildAdmin(actorUid, nextVer, nextCode);
+
+    const prevVer = (cfg.latestDesktopVersion || '').trim().replace(/^v/i, '');
+    const prevCode = sanitizeNoticeParam(cfg.updateNoticeId);
+    const prevUrl = (cfg.desktopDownloadUrl || '').trim();
+    const changed =
+      nextVer !== prevVer ||
+      nextCode.toLowerCase() !== prevCode.toLowerCase() ||
+      (Boolean(nextUrl) && nextUrl !== prevUrl);
+
+    if (changed && (!nextUrl || /^https?:\/\//i.test(nextUrl))) {
+      await publishDesktopUpdateNotice(actorUid, {
+        maintenanceMode: cfg.maintenanceMode,
+        maintenanceMessage: cfg.maintenanceMessage,
+        minDesktopVersion: cfg.minDesktopVersion,
+        desktopDownloadUrl: nextUrl,
+        latestDesktopVersion: nextVer,
+        updateTitle: latestRelease.headline || cfg.updateTitle || '',
+        updateNotes: latestRelease.notes || cfg.updateNotes || '',
+        updateNoticeId: nextCode,
+        lockedFormatCodes: cfg.lockedFormatCodes ?? [],
+      });
+      publishedUpdated = true;
+    }
+  }
+
+  return {
+    syncedBuildsCount: Math.max(buildsRes.syncedCount, buildsRes.builds.length),
+    githubBuildsCount: buildsRes.githubCount,
+    latestRelease,
+    publishedUpdated,
+  };
+}
