@@ -193,6 +193,11 @@ export async function fetchConversationsAdmin(maxCount = 200): Promise<Conversat
     const snap = await getDocs(q);
     return snap.docs
       .map((d) => ({ id: d.id, ...(d.data() as Omit<Conversation, 'id'>) }))
+      .filter(
+        (c) =>
+          !c.id.startsWith('mydoc_') &&
+          !(c.directKey && c.directKey.startsWith('mydoc_'))
+      )
       .sort((a, b) => (b.updatedAt?.toMillis?.() || 0) - (a.updatedAt?.toMillis?.() || 0));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'conversations');
