@@ -97,6 +97,8 @@ export interface ChatlyDesktopBridge {
     callback: (state: 'locked' | 'suspended' | 'unlocked' | 'resumed') => void
   ) => () => void;
   onQuickLock?: (callback: () => void) => () => void;
+  setAppLockState?: (state: { locked: boolean; hideNotifications: boolean }) => void;
+  onTaskAction?: (callback: (task: string) => void) => () => void;
   getDndState?: () => Promise<{ active: boolean; until: number; mode: 'off' | 'timed' | 'forever' }>;
   setDndMode?: (
     mode: 'off' | '1h' | '8h' | 'forever'

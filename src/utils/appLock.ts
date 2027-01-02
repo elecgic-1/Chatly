@@ -2,10 +2,27 @@ const STORAGE_KEY = 'chatly_app_lock_v1';
 const LOCK_STATE_KEY = 'chatly_app_locked_state';
 const EVENT_NAME = 'chatly-app-lock-change';
 
+export type AutoLockMinutes = 0 | 1 | 5 | 15 | 30;
+
+export interface AppLockPreferences {
+  autoLockMinutes: AutoLockMinutes;
+  lockOnSystemLock: boolean;
+  hideNotificationsWhenLocked: boolean;
+}
+
 interface StoredAppLockConfig {
   salt: string;
   hash: string;
-  autoLockMinutes: number; // kept for backward compatibility (unused)
+  autoLockMinutes: AutoLockMinutes;
+  lockOnSystemLock: boolean;
+  hideNotificationsWhenLocked: boolean;
+}
+
+const VALID_AUTO_LOCK_MINUTES = new Set<number>([0, 1, 5, 15, 30]);
+
+function normalizeAutoLockMinutes(val: unknown): AutoLockMinutes {
+  const num = typeof val === 'number' ? val : Number(val);
+  return VALID_AUTO_LOCK_MINUTES.has(num) ? (num as AutoLockMinutes) : 0;
 }
 
 export function isAppLockSupported(): boolean {
@@ -38,7 +55,9 @@ function readConfig(): StoredAppLockConfig | null {
       return {
         salt: parsed.salt,
         hash: parsed.hash,
-        autoLockMinutes: 0,
+        autoLockMinutes: normalizeAutoLockMinutes(parsed.autoLockMinutes),
+        lockOnSystemLock: parsed.lockOnSystemLock !== false,
+        hideNotificationsWhenLocked: parsed.hideNotificationsWhenLocked !== false,
       };
     }
     return null;
@@ -47,7 +66,20 @@ function readConfig(): StoredAppLockConfig | null {
   }
 }
 
+export function syncAppLockStateToDesktop(): void {
+  if (!isAppLockSupported()) return;
+  try {
+    const cfg = readConfig();
+    const locked = Boolean(cfg) && window.localStorage.getItem(LOCK_STATE_KEY) === '1';
+    const hideNotifications = cfg ? cfg.hideNotificationsWhenLocked : false;
+    window.chatlyDesktop?.setAppLockState?.({ locked, hideNotifications });
+  } catch {
+    // ignore
+  }
+}
+
 function emitChange(): void {
+  syncAppLockStateToDesktop();
   try {
     window.dispatchEvent(new CustomEvent(EVENT_NAME));
   } catch {
@@ -69,6 +101,54 @@ export function hasAppLockPin(): boolean {
   return Boolean(readConfig());
 }
 
+export function getAppLockPreferences(): AppLockPreferences {
+  const cfg = readConfig();
+  return {
+    autoLockMinutes: cfg?.autoLockMinutes ?? 0,
+    lockOnSystemLock: cfg?.lockOnSystemLock ?? true,
+    hideNotificationsWhenLocked: cfg?.hideNotificationsWhenLocked ?? true,
+  };
+}
+
+export function updateAppLockPreferences(
+  patch: Partial<AppLockPreferences>
+): AppLockPreferences {
+  const cfg = readConfig();
+  if (!cfg) {
+    return {
+      autoLockMinutes: 0,
+      lockOnSystemLock: true,
+      hideNotificationsWhenLocked: true,
+    };
+  }
+  const next: StoredAppLockConfig = {
+    ...cfg,
+    autoLockMinutes:
+      patch.autoLockMinutes !== undefined
+        ? normalizeAutoLockMinutes(patch.autoLockMinutes)
+        : cfg.autoLockMinutes,
+    lockOnSystemLock:
+      patch.lockOnSystemLock !== undefined
+        ? Boolean(patch.lockOnSystemLock)
+        : cfg.lockOnSystemLock,
+    hideNotificationsWhenLocked:
+      patch.hideNotificationsWhenLocked !== undefined
+        ? Boolean(patch.hideNotificationsWhenLocked)
+        : cfg.hideNotificationsWhenLocked,
+  };
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    emitChange();
+  } catch {
+    // ignore
+  }
+  return {
+    autoLockMinutes: next.autoLockMinutes,
+    lockOnSystemLock: next.lockOnSystemLock,
+    hideNotificationsWhenLocked: next.hideNotificationsWhenLocked,
+  };
+}
+
 export function isValidPinFormat(pin: string): boolean {
   return /^\d{4,6}$/.test(pin);
 }
@@ -80,13 +160,20 @@ export async function setAppLockPin(pin: string): Promise<void> {
   if (!isValidPinFormat(pin)) {
     throw new Error('PIN must be 4 to 6 digits.');
   }
+  const existing = readConfig();
   const saltBytes = new Uint8Array(16);
   crypto.getRandomValues(saltBytes);
   const salt = bytesToHex(saltBytes);
   const hash = await hashPinWithSalt(pin, salt);
   window.localStorage.setItem(
     STORAGE_KEY,
-    JSON.stringify({ salt, hash, autoLockMinutes: 0 })
+    JSON.stringify({
+      salt,
+      hash,
+      autoLockMinutes: existing?.autoLockMinutes ?? 0,
+      lockOnSystemLock: existing?.lockOnSystemLock ?? true,
+      hideNotificationsWhenLocked: existing?.hideNotificationsWhenLocked ?? true,
+    })
   );
   setAppLocked(false);
   emitChange();

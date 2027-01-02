@@ -800,3 +800,84 @@ export async function logoutCurrentUser(options?: LogoutOptions): Promise<void> 
 
   await signOut(auth);
 }
+
+export async function reauthenticateCurrentUserForPinReset(password?: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('No active session found. Please sign in again.');
+  }
+
+  const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
+  const hasGoogleProvider = user.providerData.some((p) => p.providerId === 'google.com');
+
+  if (password && password.length > 0 && hasPasswordProvider && user.email) {
+    const credential = EmailAuthProvider.credential(user.email, password);
+    await reauthenticateWithCredential(user, credential);
+    return;
+  }
+
+  if (hasGoogleProvider) {
+    if (isDesktopExternalAuthAvailable()) {
+      const bridge = window.chatlyDesktop;
+      const tokens = await new Promise<{ idToken: string | null; accessToken: string | null }>(
+        (resolve, reject) => {
+          let settled = false;
+          let offResult: (() => void) | undefined;
+          let offError: (() => void) | undefined;
+
+          const cleanup = () => {
+            window.clearTimeout(timer);
+            offResult?.();
+            offError?.();
+          };
+
+          const timer = window.setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            bridge?.cancelGoogleAuth?.().catch(() => {});
+            reject(new Error('Google verification timed out. Please try again.'));
+          }, 5 * 60 * 1000);
+
+          offResult = bridge?.onGoogleAuthResult?.((payload) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(payload);
+          });
+
+          offError = bridge?.onGoogleAuthError?.((payload) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(new Error(payload?.message || 'Google verification was cancelled.'));
+          });
+
+          bridge?.startGoogleAuth?.().catch((err: unknown) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(err instanceof Error ? err : new Error('Could not open browser for verification.'));
+          });
+        }
+      );
+
+      if (!tokens.idToken && !tokens.accessToken) {
+        throw new Error('Google verification did not return valid credentials.');
+      }
+
+      const credential = GoogleAuthProvider.credential(
+        tokens.idToken || undefined,
+        tokens.accessToken || undefined
+      );
+      await reauthenticateWithCredential(user, credential);
+      return;
+    }
+
+    await reauthenticateWithPopup(user, googleProvider);
+    return;
+  }
+
+  throw new Error('Please enter your account password to verify your identity.');
+}
+

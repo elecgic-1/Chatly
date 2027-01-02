@@ -56,6 +56,17 @@ const TRAY_STRINGS = {
     thumbarLock: 'Lock EChatly',
     thumbarCapture: 'Capture Screen',
     thumbarOpen: 'Open EChatly',
+    lockNow: 'Lock EChatly (Ctrl+L)',
+    newMsgMasked: 'You have a new message',
+    jumpDocs: 'My Document',
+    jumpDocsDesc: 'Open your saved notes and files',
+    jumpNewChat: 'New chat',
+    jumpNewChatDesc: 'Start a new conversation',
+    jumpLock: 'Lock EChatly',
+    jumpLockDesc: 'Lock app immediately with PIN',
+    jumpDndOn: 'Enable Do Not Disturb (1h)',
+    jumpDndOff: 'Disable Do Not Disturb',
+    jumpDndDesc: 'Toggle Do Not Disturb notifications',
     language: 'Language',
     english: 'English',
     vietnamese: 'Tiếng Việt',
@@ -79,6 +90,17 @@ const TRAY_STRINGS = {
     thumbarLock: 'Khóa EChatly',
     thumbarCapture: 'Chụp màn hình',
     thumbarOpen: 'Mở EChatly',
+    lockNow: 'Khóa EChatly (Ctrl+L)',
+    newMsgMasked: 'Bạn có tin nhắn mới',
+    jumpDocs: 'Tài liệu của tôi',
+    jumpDocsDesc: 'Mở ghi chú và tệp đã lưu của bạn',
+    jumpNewChat: 'Tạo chat mới',
+    jumpNewChatDesc: 'Bắt đầu cuộc trò chuyện mới',
+    jumpLock: 'Khóa EChatly',
+    jumpLockDesc: 'Khóa ứng dụng ngay bằng mã PIN',
+    jumpDndOn: 'Bật Không làm phiền (1 giờ)',
+    jumpDndOff: 'Tắt Không làm phiền',
+    jumpDndDesc: 'Bật hoặc tắt chế độ Không làm phiền',
     language: 'Ngôn ngữ',
     english: 'English',
     vietnamese: 'Tiếng Việt',
@@ -154,6 +176,8 @@ let downloadedUpdatePath = '';
 let updateDownloadRatio = -1;
 let dndExpiryTimer = null;
 let downloadCounter = 0;
+let appLockState = { locked: false, hideNotifications: true };
+let pendingTaskAction = '';
 const activeNotifications = new Map();
 const activeDownloads = new Map();
 
@@ -200,6 +224,12 @@ function normalizeAppUrl(raw) {
   }
 }
 
+function formatDisplayVersion(raw) {
+  const clean = String(raw || '').trim().replace(/^v/i, '');
+  const m = clean.match(/^(\d+)\.(\d+)\.0$/);
+  return m ? `${m[1]}.${m[2]}` : clean;
+}
+
 function getBuildInfo() {
   const raw = readJsonFile(BUILD_INFO_PATH, {});
   const buildCode =
@@ -210,8 +240,12 @@ function getBuildInfo() {
           .replace(/[^a-zA-Z0-9._-]/g, '')
           .slice(0, 64)
       : '';
+  const rawVersion =
+    typeof raw.version === 'string' && raw.version.trim()
+      ? raw.version.trim()
+      : app.getVersion();
   return {
-    version: app.getVersion(),
+    version: formatDisplayVersion(rawVersion),
     buildCode,
   };
 }
@@ -472,6 +506,7 @@ function applyLanguage(lang, notifyRenderer = false) {
   const current = readJsonFile(getUserSettingsPath(), {});
   writeJsonFile(getUserSettingsPath(), { ...current, language: next });
   updateTrayMenu();
+  updateJumpList();
   updateUnreadIndicator(unreadCount);
   setupThumbarButtons();
   if (notifyRenderer && mainWindow && !mainWindow.isDestroyed()) {
@@ -762,6 +797,7 @@ function setDndMode(mode) {
   writeJsonFile(getUserSettingsPath(), { ...current, dndUntil: until });
   scheduleDndExpiry(until);
   updateTrayMenu();
+  updateJumpList();
   updateUnreadIndicator(unreadCount);
   const state = getDndState();
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
@@ -1554,6 +1590,14 @@ function updateTrayMenu() {
         void triggerGlobalScreenshot();
       },
     },
+    {
+      label: s.lockNow,
+      click: () => {
+        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+          mainWindow.webContents.send('chatly:quick-lock');
+        }
+      },
+    },
     { type: 'separator' },
     {
       label: s.dnd,
@@ -1673,6 +1717,97 @@ function createTray() {
   tray.on('click', () => showAndFocusWindow());
   tray.on('double-click', () => showAndFocusWindow());
   updateTrayMenu();
+}
+
+function buildJumpListArgs(task) {
+  const arg = `--task=${task}`;
+  if (process.defaultApp && app.getAppPath()) {
+    return `"${app.getAppPath()}" ${arg}`;
+  }
+  return arg;
+}
+
+function parseTaskFromArgv(argv) {
+  if (!Array.isArray(argv)) return '';
+  for (const raw of argv) {
+    const str = String(raw || '').trim();
+    if (str.startsWith('--task=')) {
+      const task = str.slice('--task='.length).trim().toLowerCase();
+      if (['saved', 'new-chat', 'lock', 'toggle-dnd'].includes(task)) {
+        return task;
+      }
+    }
+  }
+  return '';
+}
+
+function updateJumpList() {
+  if (process.platform !== 'win32' || typeof app.setUserTasks !== 'function') return;
+  try {
+    const lang = getSavedLanguage();
+    const s = TRAY_STRINGS[lang] || TRAY_STRINGS.en;
+    const dndActive = isDndActive();
+    const iconPath = findIconFile('icon.ico', APP_ICON_ICO_PATH) || process.execPath;
+    app.setUserTasks([
+      {
+        program: process.execPath,
+        arguments: buildJumpListArgs('saved'),
+        iconPath,
+        iconIndex: 0,
+        title: s.jumpDocs,
+        description: s.jumpDocsDesc,
+      },
+      {
+        program: process.execPath,
+        arguments: buildJumpListArgs('new-chat'),
+        iconPath,
+        iconIndex: 0,
+        title: s.jumpNewChat,
+        description: s.jumpNewChatDesc,
+      },
+      {
+        program: process.execPath,
+        arguments: buildJumpListArgs('lock'),
+        iconPath,
+        iconIndex: 0,
+        title: s.jumpLock,
+        description: s.jumpLockDesc,
+      },
+      {
+        program: process.execPath,
+        arguments: buildJumpListArgs('toggle-dnd'),
+        iconPath,
+        iconIndex: 0,
+        title: dndActive ? s.jumpDndOff : s.jumpDndOn,
+        description: s.jumpDndDesc,
+      },
+    ]);
+  } catch {
+    // ignore Windows Jump List registration errors
+  }
+}
+
+function executeTaskAction(task) {
+  if (!task) return;
+  if (task === 'toggle-dnd') {
+    setDndMode(isDndActive() ? 'off' : '1h');
+    showAndFocusWindow();
+    return;
+  }
+  showAndFocusWindow();
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) {
+    pendingTaskAction = task;
+    return;
+  }
+  if (mainWindow.webContents.isLoading()) {
+    pendingTaskAction = task;
+    return;
+  }
+  if (task === 'lock') {
+    mainWindow.webContents.send('chatly:quick-lock');
+    return;
+  }
+  mainWindow.webContents.send('chatly:task-action', task);
 }
 
 function setupPermissions() {
@@ -2745,12 +2880,26 @@ function setupIpc() {
       mainWindow.flashFrame(true);
     }
   });
+  ipcMain.on('chatly:set-app-lock-state', (_event, state) => {
+    if (!state || typeof state !== 'object') return;
+    appLockState = {
+      locked: Boolean(state.locked),
+      hideNotifications: state.hideNotifications !== false,
+    };
+  });
   ipcMain.on('chatly:show-notification', (_event, payload) => {
     if (isDndActive()) return;
     if (!payload || typeof payload !== 'object') return;
     if (!Notification || !Notification.isSupported()) return;
-    const title = String(payload.title || APP_TITLE).trim().slice(0, 120) || APP_TITLE;
-    const body = String(payload.body || '').trim().slice(0, 400);
+    const lang = getSavedLanguage();
+    const s = TRAY_STRINGS[lang] || TRAY_STRINGS.en;
+    const shouldMask = appLockState.locked && appLockState.hideNotifications;
+    const title = shouldMask
+      ? APP_TITLE
+      : String(payload.title || APP_TITLE).trim().slice(0, 120) || APP_TITLE;
+    const body = shouldMask
+      ? s.newMsgMasked
+      : String(payload.body || '').trim().slice(0, 400);
     const rawRoute = typeof payload.routePath === 'string' ? payload.routePath.trim() : '';
     const routePath =
       rawRoute.startsWith('/') && !rawRoute.startsWith('//') && rawRoute.length <= 200
@@ -3496,7 +3645,14 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => showAndFocusWindow());
+  app.on('second-instance', (_event, argv) => {
+    const task = parseTaskFromArgv(argv);
+    if (task) {
+      executeTaskAction(task);
+      return;
+    }
+    showAndFocusWindow();
+  });
   app.on('open-url', (event) => {
     event.preventDefault();
     showAndFocusWindow();
@@ -3508,7 +3664,7 @@ if (!gotSingleInstanceLock) {
     }
     const baseUa = app.userAgentFallback || '';
     if (!baseUa.includes('EChatlyDesktop/')) {
-      app.userAgentFallback = `${baseUa} EChatlyDesktop/${app.getVersion()}`.trim();
+      app.userAgentFallback = `${baseUa} EChatlyDesktop/${formatDisplayVersion(app.getVersion())}`.trim();
     }
     registerCustomProtocol();
     setupPermissions();
@@ -3517,9 +3673,24 @@ if (!gotSingleInstanceLock) {
     scheduleDndExpiry(getRawDndUntil());
     setupIpc();
     createTray();
+    updateJumpList();
     createMainWindow();
     setupPowerMonitor();
     cleanupStaleUpdateTempFiles();
+
+    const startupTask = parseTaskFromArgv(process.argv);
+    if (startupTask) {
+      pendingTaskAction = startupTask;
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.on('did-finish-load', () => {
+        if (pendingTaskAction) {
+          const taskToRun = pendingTaskAction;
+          pendingTaskAction = '';
+          setTimeout(() => executeTaskAction(taskToRun), 400);
+        }
+      });
+    }
 
     applyGlobalShortcuts(getSavedGlobalShortcuts(), false);
 

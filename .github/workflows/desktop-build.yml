@@ -1,14 +1,14 @@
-name: Build Chatly Desktop
+name: Build EChatly Desktop
 
 on:
   workflow_dispatch:
     inputs:
       app_url:
-        description: 'URL web Chatly (vd: https://chatly.devs.li)'
+        description: 'URL web EChatly (vd: https://echatly.devs.li)'
         required: false
         default: ''
       version:
-        description: 'Phiên bản build (vd: 26.12.2 — để trống dùng version trong desktop/package.json)'
+        description: 'Phiên bản build (vd: 27.1 hoặc 27.1.1 — để trống dùng version trong desktop/package.json)'
         required: false
         default: ''
       build_code:
@@ -64,17 +64,19 @@ jobs:
           node -e "
             const fs = require('fs');
             const raw = String(process.env.INPUT_VERSION || '').trim().replace(/^v/i, '');
-            const m = raw.match(/^(\d+)\.(\d+)\.(\d+)$/);
+            const m = raw.match(/^(\d+)\.(\d+)(?:\.(\d+))?$/);
             if (!m) {
-              console.error('[Chatly] Invalid version format:', raw, '(expected YY.MM.X, e.g. 26.12.2)');
+              console.error('[EChatly] Invalid version format:', raw, '(expected YY.MM or YY.MM.X, e.g. 27.1 or 27.1.1)');
               process.exit(1);
             }
-            const normalized = [Number(m[1]), Number(m[2]), Number(m[3])].join('.');
+            const patch = m[3] ? Number(m[3]) : 0;
+            const semver = [Number(m[1]), Number(m[2]), patch].join('.');
+            const displayVer = patch === 0 ? [Number(m[1]), Number(m[2])].join('.') : semver;
             const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
             const prev = pkg.version;
-            pkg.version = normalized;
+            pkg.version = semver;
             fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n', 'utf8');
-            console.log('[Chatly] Set build version: v' + prev + ' -> v' + normalized);
+            console.log('[EChatly] Set build version: v' + prev + ' -> v' + displayVer + ' (pkg: ' + semver + ')');
           "
         env:
           INPUT_VERSION: ${{ github.event.inputs.version }}
@@ -177,7 +179,7 @@ jobs:
           if ! git diff --cached --quiet; then
             git commit -m "chore(desktop): record v${RELEASE_VERSION} build ${RELEASE_BUILD} [skip ci]"
             git pull --rebase origin "${GITHUB_REF_NAME}" || true
-            git push origin "HEAD:${GITHUB_REF_NAME}" || echo "[Chatly] Could not push build history (branch may be protected)."
+            git push origin "HEAD:${GITHUB_REF_NAME}" || echo "[EChatly] Could not push build history (branch may be protected)."
           fi
 
       - name: Publish GitHub Release
@@ -190,7 +192,7 @@ jobs:
           RELEASE_BUILD: ${{ steps.build_meta.outputs.build_code }}
           INPUT_HEADLINE: ${{ github.event.inputs.headline }}
         run: |
-          TITLE="${INPUT_HEADLINE:-Chatly v${RELEASE_VERSION} (Build ${RELEASE_BUILD})}"
+          TITLE="${INPUT_HEADLINE:-EChatly v${RELEASE_VERSION} (Build ${RELEASE_BUILD})}"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" desktop/release/*.exe desktop/release/*.blockmap desktop/release/*.txt --clobber
           else
@@ -203,7 +205,7 @@ jobs:
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chatly-Desktop-Windows
+          name: EChatly-Desktop-Windows
           path: |
             desktop/release/*.exe
             desktop/release/*.blockmap

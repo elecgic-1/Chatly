@@ -112,6 +112,12 @@ contextBridge.exposeInMainWorld('chatlyDesktop', {
     ipcRenderer.on('chatly:quick-lock', handler);
     return () => ipcRenderer.removeListener('chatly:quick-lock', handler);
   },
+  setAppLockState: (state) => ipcRenderer.send('chatly:set-app-lock-state', state),
+  onTaskAction: (callback) => {
+    const handler = (_event, task) => callback(String(task || ''));
+    ipcRenderer.on('chatly:task-action', handler);
+    return () => ipcRenderer.removeListener('chatly:task-action', handler);
+  },
   getDndState: () => ipcRenderer.invoke('chatly:get-dnd-state'),
   setDndMode: (mode) => ipcRenderer.invoke('chatly:set-dnd-mode', mode),
   onDndChange: (callback) => {

@@ -25,6 +25,8 @@ import {
 import { unhideAllHiddenConversations } from '../../services/conversations/conversationService';
 import type { CallPrivacyScope, PrivacyScope } from '../../types/chatly';
 import {
+  type AutoLockMinutes,
+  getAppLockPreferences,
   hasAppLockPin,
   isAppLockSupported,
   isValidPinFormat,
@@ -32,6 +34,7 @@ import {
   setAppLocked,
   setAppLockPin,
   subscribeAppLockChange,
+  updateAppLockPreferences,
 } from '../../utils/appLock';
 import { createHiddenChatPinFields, hasHiddenChatPin } from '../../utils/hiddenChat';
 
@@ -42,6 +45,7 @@ export default function PrivacySettingsPage() {
 
   const appLockSupported = isAppLockSupported();
   const [pinEnabled, setPinEnabled] = useState(() => hasAppLockPin());
+  const [lockPrefs, setLockPrefs] = useState(() => getAppLockPreferences());
   const [showPinForm, setShowPinForm] = useState(false);
   const [newPin, setNewPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
@@ -54,6 +58,7 @@ export default function PrivacySettingsPage() {
     if (!appLockSupported) return;
     return subscribeAppLockChange(() => {
       setPinEnabled(hasAppLockPin());
+      setLockPrefs(getAppLockPreferences());
     });
   }, [appLockSupported]);
 
@@ -274,6 +279,75 @@ export default function PrivacySettingsPage() {
                 </button>
               </div>
             </form>
+          )}
+
+          {pinEnabled && (
+            <div className="pt-3 border-t border-[#E4E4E0] dark:border-[#282825] space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <label className="text-xs font-medium text-[#141413] dark:text-[#F5F4F0]">
+                  {t('appLock.autoLockLabel')}
+                </label>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {([0, 1, 5, 15, 30] as AutoLockMinutes[]).map((min) => {
+                    const active = lockPrefs.autoLockMinutes === min;
+                    return (
+                      <button
+                        key={min}
+                        type="button"
+                        onClick={() => updateAppLockPreferences({ autoLockMinutes: min })}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#2563EB] text-white'
+                            : 'border border-[#E4E4E0] dark:border-[#2C2C28] bg-[#F7F7F5] dark:bg-[#0C0C0B] text-[#575652] dark:text-[#B4B3AC] hover:bg-[#EFEFEC] dark:hover:bg-[#232320]'
+                        }`}
+                      >
+                        {min === 0
+                          ? t('appLock.autoManual')
+                          : t('appLock.autoMinutes').replace('{min}', String(min))}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <label className="flex items-start justify-between gap-3 cursor-pointer">
+                <div>
+                  <div className="text-xs font-medium text-[#141413] dark:text-[#F5F4F0]">
+                    {t('appLock.lockOnSystemLockLabel')}
+                  </div>
+                  <div className="text-[11px] text-[#6E6E68] dark:text-[#9A9A92]">
+                    {t('appLock.lockOnSystemLockDesc')}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={lockPrefs.lockOnSystemLock}
+                  onChange={(e) =>
+                    updateAppLockPreferences({ lockOnSystemLock: e.target.checked })
+                  }
+                  className="mt-0.5 h-4 w-4 rounded accent-[#2563EB] cursor-pointer shrink-0"
+                />
+              </label>
+
+              <label className="flex items-start justify-between gap-3 cursor-pointer">
+                <div>
+                  <div className="text-xs font-medium text-[#141413] dark:text-[#F5F4F0]">
+                    {t('appLock.hideNotifLabel')}
+                  </div>
+                  <div className="text-[11px] text-[#6E6E68] dark:text-[#9A9A92]">
+                    {t('appLock.hideNotifDesc')}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={lockPrefs.hideNotificationsWhenLocked}
+                  onChange={(e) =>
+                    updateAppLockPreferences({ hideNotificationsWhenLocked: e.target.checked })
+                  }
+                  className="mt-0.5 h-4 w-4 rounded accent-[#2563EB] cursor-pointer shrink-0"
+                />
+              </label>
+            </div>
           )}
         </section>
         )}

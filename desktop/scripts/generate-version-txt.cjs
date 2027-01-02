@@ -37,14 +37,30 @@ function getCalVerPrefix() {
   return `${yy}.${m}`;
 }
 
+function formatDisplayVersion(raw) {
+  const clean = String(raw || '').trim().replace(/^v/i, '');
+  const m = clean.match(/^(\d+)\.(\d+)\.0$/);
+  return m ? `${m[1]}.${m[2]}` : clean;
+}
+
+function toSemverVersion(raw) {
+  const clean = String(raw || '').trim().replace(/^v/i, '');
+  const m2 = clean.match(/^(\d+)\.(\d+)$/);
+  if (m2) return `${Number(m2[1])}.${Number(m2[2])}.0`;
+  const m3 = clean.match(/^(\d+)\.(\d+)\.(\d+)$/);
+  if (m3) return `${Number(m3[1])}.${Number(m3[2])}.${Number(m3[3])}`;
+  return clean;
+}
+
 function computeNextCalVer(currentVersion) {
   const prefix = getCalVerPrefix();
-  const clean = String(currentVersion || '').trim().replace(/^v/i, '');
-  const match = clean.match(/^(\d{2})\.(\d{1,2})\.(\d+)$/);
+  const clean = formatDisplayVersion(currentVersion);
+  const match = clean.match(/^(\d{2})\.(\d{1,2})(?:\.(\d+))?$/);
   if (match && `${match[1]}.${Number(match[2])}` === prefix) {
-    return `${prefix}.${Number(match[3]) + 1}`;
+    const patch = match[3] ? Number(match[3]) : 0;
+    return `${prefix}.${patch + 1}`;
   }
-  return `${prefix}.1`;
+  return prefix;
 }
 
 function getCurrentYyMm() {
@@ -105,8 +121,8 @@ function recordBuildInHistory(buildCode) {
 }
 
 function generateBuildCode(version, usedSet) {
-  const clean = String(version || '').trim().replace(/^v/i, '');
-  const match = clean.match(/^(\d{2})\.(\d{1,2})\.\d+$/);
+  const clean = formatDisplayVersion(version);
+  const match = clean.match(/^(\d{2})\.(\d{1,2})(?:\.\d+)?$/);
   const fallback = getCurrentYyMm();
   const yy = match ? match[1] : fallback.yy;
   const mm = match ? String(Number(match[2])).padStart(2, '0') : fallback.mm;
@@ -141,25 +157,25 @@ const syncOnly = process.argv.includes('--sync');
 const pkg = readJson(PACKAGE_JSON_PATH, {});
 
 if (bumpOnly) {
-  const prevVersion = String(pkg.version || '').trim().replace(/^v/i, '');
+  const prevVersion = formatDisplayVersion(pkg.version || '');
   const nextVersion = computeNextCalVer(prevVersion);
-  pkg.version = nextVersion;
+  pkg.version = toSemverVersion(nextVersion);
   fs.writeFileSync(PACKAGE_JSON_PATH, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8');
-  console.log(`[Chatly] Bumped version: v${prevVersion || '0.0.0'} -> v${nextVersion}`);
+  console.log(`[EChatly] Bumped version: v${prevVersion || '0.0'} -> v${nextVersion}`);
   process.exit(0);
 }
 
-const version = String(pkg.version || '26.12.1').trim().replace(/^v/i, '');
+const version = formatDisplayVersion(pkg.version || '27.1');
 const existingInfo = readJson(BUILD_INFO_PATH, {});
 const envCode = sanitizeCode(process.env.CHATLY_BUILD_CODE);
 const existingCode = sanitizeCode(existingInfo.buildCode);
-const existingVersion = String(existingInfo.version || '').trim().replace(/^v/i, '');
+const existingVersion = formatDisplayVersion(existingInfo.version || '');
 const usedBuilds = collectUsedBuilds(existingCode);
 
 let buildCode = envCode;
 if (buildCode && syncOnly && usedBuilds.has(buildCode.toLowerCase())) {
   console.error(
-    `[Chatly] Build "${buildCode}" already exists in history for this month. Choose a different 5-digit suffix or leave build_code empty.`
+    `[EChatly] Build "${buildCode}" already exists in history for this month. Choose a different 5-digit suffix or leave build_code empty.`
   );
   process.exit(1);
 }
@@ -180,7 +196,7 @@ fs.writeFileSync(BUILD_INFO_PATH, `${JSON.stringify(nextInfo, null, 2)}\n`, 'utf
 recordBuildInHistory(buildCode);
 
 if (syncOnly) {
-  console.log(`[Chatly] Synced build-info.json -> v${version} (${buildCode})`);
+  console.log(`[EChatly] Synced build-info.json -> v${version} (${buildCode})`);
   process.exit(0);
 }
 
@@ -192,7 +208,7 @@ if (fs.existsSync(installerBasePath)) {
     fs.unlinkSync(targetExePath);
   }
   fs.renameSync(installerBasePath, targetExePath);
-  console.log(`[Chatly] Renamed installer -> ${targetExeName}`);
+  console.log(`[EChatly] Renamed installer -> ${targetExeName}`);
 }
 const blockmapBasePath = `${installerBasePath}.blockmap`;
 const targetBlockmapPath = `${targetExePath}.blockmap`;
@@ -227,4 +243,4 @@ const lines = [
 
 fs.mkdirSync(RELEASE_DIR, { recursive: true });
 fs.writeFileSync(outPath, lines.join('\r\n'), 'utf8');
-console.log(`[Chatly] Wrote ${path.relative(DESKTOP_DIR, outPath)} (${buildCode})`);
+console.log(`[EChatly] Wrote ${path.relative(DESKTOP_DIR, outPath)} (${buildCode})`);

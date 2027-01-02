@@ -9,6 +9,7 @@ import { formatBanDurationRemaining, isBanActive } from '../services/admin/admin
 import { isDeletionExpired } from '../services/users/accountDeletionService';
 import { DeletionNoticeModal } from '../components/common/DeletionNoticeModal';
 import { isDesktopAppClient } from '../services/users/userService';
+import { isAppLocked, subscribeAppLockChange } from '../utils/appLock';
 import type { BannedUserRecord } from '../types/chatly';
 
 function isChunkLoadFailure(error: unknown): boolean {
@@ -295,21 +296,46 @@ export function AppRoutes() {
   const isDesktop = isDesktopAppClient();
 
   useEffect(() => {
+    let pendingRoute = '';
+    const navigateSafely = (routePath: string) => {
+      if (!routePath.startsWith('/') || routePath.startsWith('//')) return;
+      if (isAppLocked()) {
+        pendingRoute = routePath;
+        return;
+      }
+      navigate(routePath);
+    };
     const onNavigate = (event: Event) => {
       const detail = (event as CustomEvent<{ path?: string }>).detail;
-      if (detail?.path && detail.path.startsWith('/') && !detail.path.startsWith('//')) {
-        navigate(detail.path);
+      if (detail?.path) {
+        navigateSafely(detail.path);
       }
     };
     window.addEventListener('chatly:navigate', onNavigate);
     const unsubscribeDesktopNotif = window.chatlyDesktop?.onNotificationClicked?.((routePath) => {
-      if (typeof routePath === 'string' && routePath.startsWith('/') && !routePath.startsWith('//')) {
-        navigate(routePath);
+      if (typeof routePath === 'string') {
+        navigateSafely(routePath);
+      }
+    });
+    const unsubscribeTask = window.chatlyDesktop?.onTaskAction?.((task) => {
+      if (task === 'saved') {
+        navigateSafely('/documents');
+      } else if (task === 'new-chat') {
+        navigateSafely('/search');
+      }
+    });
+    const unsubscribeLock = subscribeAppLockChange(() => {
+      if (!isAppLocked() && pendingRoute) {
+        const target = pendingRoute;
+        pendingRoute = '';
+        navigate(target);
       }
     });
     return () => {
       window.removeEventListener('chatly:navigate', onNavigate);
       unsubscribeDesktopNotif?.();
+      unsubscribeTask?.();
+      unsubscribeLock();
     };
   }, [navigate]);
 
