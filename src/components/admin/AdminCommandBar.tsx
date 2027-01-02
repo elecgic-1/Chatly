@@ -1197,10 +1197,10 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
       {/* Desktop Inline "/" Command Bar */}
       <div ref={containerRef} className="relative">
         <div
-          className={`hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border transition-all ${
+          className={`hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border transition-colors w-36 xl:w-44 2xl:w-52 ${
             dropdownOpen
-              ? 'w-72 border-[#2563EB] dark:border-[#60A5FA] bg-white dark:bg-[#141413] shadow-sm'
-              : 'w-44 xl:w-56 border-[#E4E4E0] dark:border-[#282825] bg-[#F7F7F5] dark:bg-[#0C0C0B] hover:border-[#C8C8C0] dark:hover:border-[#3A3A35]'
+              ? 'border-[#2563EB] dark:border-[#60A5FA] bg-white dark:bg-[#141413] shadow-sm'
+              : 'border-[#E4E4E0] dark:border-[#282825] bg-[#F7F7F5] dark:bg-[#0C0C0B] hover:border-[#C8C8C0] dark:hover:border-[#3A3A35]'
           }`}
         >
           {running ? (

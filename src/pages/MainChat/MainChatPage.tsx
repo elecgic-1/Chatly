@@ -878,19 +878,19 @@ export default function MainChatPage() {
   return (
     <div className="h-dvh w-full overflow-hidden flex flex-col bg-[#ECECE8] dark:bg-[#090908] lg:p-2 lg:gap-2">
       {/* Desktop Top Floating Command Bar */}
-      <header className="hidden lg:flex items-center justify-between gap-4 h-[52px] px-3 rounded-2xl border border-[#DFDFDA] dark:border-[#242421] bg-[#FFFFFF] dark:bg-[#141413] shadow-[0_1px_2px_rgba(20,20,19,0.03)] shrink-0">
+      <header className="hidden lg:flex items-center justify-between gap-2 xl:gap-3 h-[52px] px-2.5 xl:px-3 rounded-2xl border border-[#DFDFDA] dark:border-[#242421] bg-[#FFFFFF] dark:bg-[#141413] shadow-[0_1px_2px_rgba(20,20,19,0.03)] shrink-0">
         {/* Left: Brand + Primary Workspace Switcher */}
-        <div className="flex items-center gap-4 min-w-0">
+        <div className="flex items-center gap-2.5 xl:gap-3.5 shrink-0">
           <Link to="/chat" className="pl-1 shrink-0" title={t('chat.home')}>
             <ChatlyLogo size="sm" />
           </Link>
 
-          <div className="h-5 w-px bg-[#E4E4E0] dark:bg-[#282825]" />
+          <div className="h-5 w-px bg-[#E4E4E0] dark:bg-[#282825] shrink-0" />
 
-          <nav className="flex items-center gap-1" aria-label={t('chat.primaryNav')}>
+          <nav className="flex items-center gap-0.5 xl:gap-1" aria-label={t('chat.primaryNav')}>
             <Link
               to="/chat"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EFEFEC] dark:bg-[#232320] text-[#141413] dark:text-[#F5F4F0] text-xs font-semibold whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 rounded-xl bg-[#EFEFEC] dark:bg-[#232320] text-[#141413] dark:text-[#F5F4F0] text-xs font-semibold whitespace-nowrap shrink-0"
             >
               <MessageSquare className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
               {t('nav.inbox')}
@@ -902,7 +902,7 @@ export default function MainChatPage() {
             </Link>
             <Link
               to="/friends"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[#6E6E68] dark:text-[#9A9A92] hover:text-[#141413] dark:hover:text-[#F5F4F0] hover:bg-[#F7F7F5] dark:hover:bg-[#1E1E1B] text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 rounded-xl text-[#6E6E68] dark:text-[#9A9A92] hover:text-[#141413] dark:hover:text-[#F5F4F0] hover:bg-[#F7F7F5] dark:hover:bg-[#1E1E1B] text-xs font-medium transition-colors whitespace-nowrap shrink-0"
             >
               <UserPlus className="w-3.5 h-3.5" />
               {t('nav.friends')}
@@ -914,14 +914,14 @@ export default function MainChatPage() {
             </Link>
             <Link
               to="/groups"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[#6E6E68] dark:text-[#9A9A92] hover:text-[#141413] dark:hover:text-[#F5F4F0] hover:bg-[#F7F7F5] dark:hover:bg-[#1E1E1B] text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 rounded-xl text-[#6E6E68] dark:text-[#9A9A92] hover:text-[#141413] dark:hover:text-[#F5F4F0] hover:bg-[#F7F7F5] dark:hover:bg-[#1E1E1B] text-xs font-medium transition-colors whitespace-nowrap shrink-0"
             >
               <Users className="w-3.5 h-3.5" />
               {t('nav.groups')}
             </Link>
             <Link
               to="/documents"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[#6E6E68] dark:text-[#9A9A92] hover:text-[#141413] dark:hover:text-[#F5F4F0] hover:bg-[#F7F7F5] dark:hover:bg-[#1E1E1B] text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 rounded-xl text-[#6E6E68] dark:text-[#9A9A92] hover:text-[#141413] dark:hover:text-[#F5F4F0] hover:bg-[#F7F7F5] dark:hover:bg-[#1E1E1B] text-xs font-medium transition-colors whitespace-nowrap shrink-0"
             >
               <FolderLock className="w-3.5 h-3.5" />
               {t('nav.myDoc')}
@@ -931,8 +931,8 @@ export default function MainChatPage() {
 
         {/* Center: Command Search Trigger + Global Message Search */}
         <div
-          className={`flex items-center gap-1.5 w-full min-w-0 ${
-            isAdmin ? 'max-w-[300px] xl:max-w-[360px]' : 'max-w-[390px]'
+          className={`flex items-center gap-1.5 flex-1 min-w-0 ${
+            isAdmin ? 'max-w-[240px] xl:max-w-[280px] 2xl:max-w-[360px]' : 'max-w-[360px]'
           }`}
         >
           <button
@@ -941,11 +941,11 @@ export default function MainChatPage() {
               setNewMessageInitialQuery('');
               setShowNewMessageModal(true);
             }}
-            className="flex items-center justify-between gap-4 flex-1 min-w-0 px-3.5 py-1.5 rounded-xl border border-[#E4E4E0] dark:border-[#282825] bg-[#F7F7F5] dark:bg-[#0C0C0B] text-[#6E6E68] dark:text-[#9A9A92] hover:border-[#C8C8C0] dark:hover:border-[#3A3A35] transition-colors cursor-pointer"
+            className="flex items-center justify-between gap-2 flex-1 min-w-0 px-2.5 xl:px-3 py-1.5 rounded-xl border border-[#E4E4E0] dark:border-[#282825] bg-[#F7F7F5] dark:bg-[#0C0C0B] text-[#6E6E68] dark:text-[#9A9A92] hover:border-[#C8C8C0] dark:hover:border-[#3A3A35] transition-colors cursor-pointer"
           >
-            <span className="inline-flex items-center gap-2 text-xs truncate">
+            <span className="inline-flex items-center gap-1.5 text-xs truncate min-w-0">
               <Search className="w-3.5 h-3.5 shrink-0" />
-              {t('nav.findPlaceholder')}
+              <span className="truncate">{t('nav.findPlaceholder')}</span>
             </span>
             <kbd className="font-mono text-[10px] px-1.5 py-0.5 rounded-md border border-[#E4E4E0] dark:border-[#2C2C28] bg-white dark:bg-[#181816] text-[#9A9A92] shrink-0">
               ⌘K
@@ -963,15 +963,16 @@ export default function MainChatPage() {
         </div>
 
         {/* Right: Quick Status Note, Theme, Settings, Profile */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 xl:gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setShowStatusNoteModal(true)}
             title={t('nav.updateNote')}
-            className="hidden xl:inline-flex items-center gap-1.5 max-w-[160px] px-2.5 py-1.5 rounded-xl border border-[#E4E4E0] dark:border-[#282825] bg-[#F7F7F5] dark:bg-[#0C0C0B] hover:border-[#2563EB]/50 text-xs transition-colors cursor-pointer"
+            aria-label={t('nav.updateNote')}
+            className="hidden xl:inline-flex items-center gap-1.5 max-w-[150px] px-2 xl:px-2.5 py-1.5 rounded-xl border border-[#E4E4E0] dark:border-[#282825] bg-[#F7F7F5] dark:bg-[#0C0C0B] hover:border-[#2563EB]/50 text-xs transition-colors cursor-pointer shrink-0"
           >
             <Sparkles className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
-            <span className="truncate text-[#141413] dark:text-[#E5E4DE]">
+            <span className="hidden 2xl:inline truncate text-[#141413] dark:text-[#E5E4DE]">
               {myActiveNote ? profile.statusNote : t('nav.setStatus')}
             </span>
           </button>
@@ -983,10 +984,10 @@ export default function MainChatPage() {
               rel="noopener noreferrer"
               title={t('nav.downloadDesktop')}
               aria-label={t('nav.downloadDesktop')}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#E4E4E0] dark:border-[#282825] bg-[#F7F7F5] dark:bg-[#0C0C0B] hover:border-[#2563EB]/50 text-[#141413] dark:text-[#F5F4F0] hover:text-[#2563EB] dark:hover:text-[#60A5FA] text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2 xl:px-2.5 py-1.5 rounded-xl border border-[#E4E4E0] dark:border-[#282825] bg-[#F7F7F5] dark:bg-[#0C0C0B] hover:border-[#2563EB]/50 text-[#141413] dark:text-[#F5F4F0] hover:text-[#2563EB] dark:hover:text-[#60A5FA] text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">{t('nav.downloadForWindows')}</span>
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden 2xl:inline">{t('nav.downloadForWindows')}</span>
             </a>
           )}
 
@@ -995,22 +996,22 @@ export default function MainChatPage() {
             onClick={toggleTheme}
             title={resolvedTheme === 'dark' ? t('common.lightMode') : t('common.darkMode')}
             aria-label={t('common.toggleTheme')}
-            className="p-2 rounded-xl text-[#6E6E68] dark:text-[#9A9A92] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] hover:text-[#141413] dark:hover:text-[#F5F4F0] transition-colors cursor-pointer"
+            className="p-2 rounded-xl text-[#6E6E68] dark:text-[#9A9A92] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] hover:text-[#141413] dark:hover:text-[#F5F4F0] transition-colors cursor-pointer shrink-0"
           >
             {resolvedTheme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
 
           {isAdmin && (
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 xl:gap-1.5 shrink-0">
               <AdminCommandBar />
               <Link
                 to="/admin"
                 title={t('nav.adminPanel')}
                 aria-label={t('nav.adminPanel')}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60A5FA] hover:bg-[#2563EB]/18 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 px-2 xl:px-2.5 py-1.5 rounded-xl bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60A5FA] hover:bg-[#2563EB]/18 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
               >
-                <Shield className="w-3.5 h-3.5" />
-                <span className="hidden xl:inline">{t('common.admin')}</span>
+                <Shield className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden 2xl:inline">{t('common.admin')}</span>
               </Link>
             </div>
           )}
@@ -1019,7 +1020,7 @@ export default function MainChatPage() {
             to="/settings"
             title={t('common.settings')}
             aria-label={t('common.settings')}
-            className="p-2 rounded-xl text-[#6E6E68] dark:text-[#9A9A92] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] hover:text-[#141413] dark:hover:text-[#F5F4F0] transition-colors"
+            className="p-2 rounded-xl text-[#6E6E68] dark:text-[#9A9A92] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] hover:text-[#141413] dark:hover:text-[#F5F4F0] transition-colors shrink-0"
           >
             <Settings className="w-4 h-4" />
           </Link>
@@ -1029,17 +1030,17 @@ export default function MainChatPage() {
             onClick={() => setLogoutModalOpen(true)}
             title={t('common.logOut')}
             aria-label={t('common.logOut')}
-            className="p-2 rounded-xl text-[#6E6E68] dark:text-[#9A9A92] hover:bg-rose-50 dark:hover:bg-rose-950/30 hover:text-rose-600 transition-colors cursor-pointer"
+            className="p-2 rounded-xl text-[#6E6E68] dark:text-[#9A9A92] hover:bg-rose-50 dark:hover:bg-rose-950/30 hover:text-rose-600 transition-colors cursor-pointer shrink-0"
           >
             <LogOut className="w-4 h-4" />
           </button>
 
-          <div className="h-5 w-px bg-[#E4E4E0] dark:bg-[#282825] mx-0.5" />
+          <div className="h-5 w-px bg-[#E4E4E0] dark:bg-[#282825] mx-0.5 shrink-0" />
 
           <Link
             to="/profile"
             title={profile.displayName}
-            className="inline-flex items-center gap-2 pl-1 pr-2 py-1 rounded-xl hover:bg-[#EFEFEC] dark:hover:bg-[#232320] transition-colors"
+            className="inline-flex items-center gap-2 pl-1 pr-1.5 py-1 rounded-xl hover:bg-[#EFEFEC] dark:hover:bg-[#232320] transition-colors shrink-0"
           >
             <Avatar
               src={profile.avatar}
@@ -1048,7 +1049,7 @@ export default function MainChatPage() {
               isOnline={profile.isOnline}
               showPresence
             />
-            <span className="hidden xl:inline text-xs font-semibold text-[#141413] dark:text-[#F5F4F0] max-w-[96px] truncate">
+            <span className="hidden 2xl:inline text-xs font-semibold text-[#141413] dark:text-[#F5F4F0] max-w-[96px] truncate">
               {firstName}
             </span>
           </Link>
