@@ -489,26 +489,32 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
         }
         for (const u of cachedUsers) {
           if (seenUids.has(u.uid)) continue;
-          if (u.uid === actorUid || u.usernameLowercase === ADMIN_USERNAME) continue;
+          const uname = u.username || '';
+          const unameLower = (u.usernameLowercase || uname).toLowerCase();
+          if (!uname || u.uid === actorUid || unameLower === ADMIN_USERNAME) continue;
+          const dname = u.displayName || uname;
           candidates.push({
             uid: u.uid,
-            username: u.username,
-            usernameLower: u.usernameLowercase,
-            displayName: u.displayName,
-            displayNameLower: u.displayNameLowercase,
+            username: uname,
+            usernameLower: unameLower,
+            displayName: dname,
+            displayNameLower: (u.displayNameLowercase || dname).toLowerCase(),
             avatar: u.avatar,
           });
         }
       } else {
         for (const u of cachedUsers) {
-          if (u.uid === actorUid || u.usernameLowercase === ADMIN_USERNAME) continue;
+          const uname = u.username || '';
+          const unameLower = (u.usernameLowercase || uname).toLowerCase();
+          if (!uname || u.uid === actorUid || unameLower === ADMIN_USERNAME) continue;
+          const dname = u.displayName || uname;
           const activeBan = activeBansMap.get(u.uid);
           candidates.push({
             uid: u.uid,
-            username: u.username,
-            usernameLower: u.usernameLowercase,
-            displayName: u.displayName,
-            displayNameLower: u.displayNameLowercase,
+            username: uname,
+            usernameLower: unameLower,
+            displayName: dname,
+            displayNameLower: (u.displayNameLowercase || dname).toLowerCase(),
             avatar: u.avatar,
             badge: activeBan ? 'BANNED' : undefined,
           });

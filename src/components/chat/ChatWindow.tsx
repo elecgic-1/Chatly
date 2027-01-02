@@ -1960,6 +1960,38 @@ export function ChatWindow({
                               <FolderLock className="w-3.5 h-3.5" />
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              deleteMessageForMe(conversation.id, msg.id, currentUser.uid).catch(
+                                (e) => showToast(t('common.error'), 'error', e?.message)
+                              )
+                            }
+                            title={t('cw.deleteForMe')}
+                            className="p-1 text-[#6E6E68] hover:text-rose-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                      {msg.unsent && (
+                        <div
+                          className={`opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 bg-[#FFFFFF] dark:bg-[#181816] border border-[#E4E4E0] dark:border-[#2C2C28] rounded-lg px-1 py-0.5 shadow-xs ${
+                            isMine ? '' : 'order-last'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              deleteMessageForMe(conversation.id, msg.id, currentUser.uid).catch(
+                                (e) => showToast(t('common.error'), 'error', e?.message)
+                              )
+                            }
+                            title={t('cw.deleteForMe')}
+                            className="p-1 text-[#6E6E68] hover:text-rose-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       )}
 
@@ -2416,7 +2448,9 @@ export function ChatWindow({
                           <button
                             type="button"
                             onClick={() =>
-                              deleteMessageForMe(conversation.id, msg.id, currentUser.uid)
+                              deleteMessageForMe(conversation.id, msg.id, currentUser.uid).catch(
+                                (e) => showToast(t('common.error'), 'error', e?.message)
+                              )
                             }
                             title={t('cw.deleteForMe')}
                             className="p-1 text-[#6E6E68] hover:text-rose-600 cursor-pointer"

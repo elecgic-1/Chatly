@@ -27,6 +27,27 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     return { hasError: true, message };
   }
 
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    console.error('[EChatly ErrorBoundary]', error, info?.componentStack);
+    const msg = error?.message || '';
+    const isChunkErr =
+      /failed to fetch dynamically imported module/i.test(msg) ||
+      /importing a module script failed/i.test(msg) ||
+      /loading chunk [\w-]+ failed/i.test(msg);
+    if (isChunkErr && typeof window !== 'undefined') {
+      try {
+        const key = 'chatly_chunk_reload_at';
+        const last = Number(window.sessionStorage.getItem(key) || '0');
+        if (Date.now() - last > 15_000) {
+          window.sessionStorage.setItem(key, String(Date.now()));
+          window.location.reload();
+        }
+      } catch {
+        // fallback to showing manual reload button
+      }
+    }
+  }
+
   render() {
     if (this.state.hasError) {
       const isVi =
@@ -43,14 +64,23 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
             <p className="text-sm text-[#6E6E68] dark:text-[#9A9A92] mb-6 break-words">
               {this.state.message}
             </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <RefreshCw className="w-4 h-4" />
-              {isVi ? 'Tải lại ứng dụng' : 'Reload Application'}
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => this.setState({ hasError: false, message: '' })}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#DFDFDA] dark:border-[#2C2C28] text-[#141413] dark:text-[#F5F4F0] hover:bg-[#F4F4F1] dark:hover:bg-[#232320] text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {isVi ? 'Thử lại' : 'Try again'}
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className="w-4 h-4" />
+                {isVi ? 'Tải lại ứng dụng' : 'Reload Application'}
+              </button>
+            </div>
           </div>
         </div>
       );

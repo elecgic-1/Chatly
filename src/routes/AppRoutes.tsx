@@ -11,26 +11,68 @@ import { DeletionNoticeModal } from '../components/common/DeletionNoticeModal';
 import { isDesktopAppClient } from '../services/users/userService';
 import type { BannedUserRecord } from '../types/chatly';
 
-const LandingPage = lazy(() => import('../pages/LandingPage/LandingPage'));
-const RegisterPage = lazy(() => import('../pages/Register/RegisterPage'));
-const EmailVerificationPage = lazy(() => import('../pages/EmailVerification/EmailVerificationPage'));
-const CompleteProfilePage = lazy(() => import('../pages/CompleteProfile/CompleteProfilePage'));
-const LoginPage = lazy(() => import('../pages/Login/LoginPage'));
-const ForgotPasswordPage = lazy(() => import('../pages/ForgotPassword/ForgotPasswordPage'));
-const ResetPasswordPage = lazy(() => import('../pages/ResetPassword/ResetPasswordPage'));
-const MainChatPage = lazy(() => import('../pages/MainChat/MainChatPage'));
-const JoinGroupPage = lazy(() => import('../pages/JoinGroup/JoinGroupPage'));
-const ProfilePage = lazy(() => import('../pages/Profile/ProfilePage'));
-const UserSearchPage = lazy(() => import('../pages/UserSearch/UserSearchPage'));
-const FriendsPage = lazy(() => import('../pages/Friends/FriendsPage'));
-const GroupChatPage = lazy(() => import('../pages/GroupChat/GroupChatPage'));
-const SettingsPage = lazy(() => import('../pages/Settings/SettingsPage'));
-const PrivacySettingsPage = lazy(() => import('../pages/Settings/PrivacySettingsPage'));
-const DesktopAuthPage = lazy(() => import('../pages/DesktopAuth/DesktopAuthPage'));
-const CallPage = lazy(() => import('../pages/Call/CallPage'));
-const AdminPage = lazy(() => import('../pages/Admin/AdminPage'));
-const MyDocumentPage = lazy(() => import('../pages/MyDocument/MyDocumentPage'));
-const NotFoundPage = lazy(() => import('../pages/NotFound/NotFoundPage'));
+function isChunkLoadFailure(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error || '');
+  return (
+    /failed to fetch dynamically imported module/i.test(msg) ||
+    /importing a module script failed/i.test(msg) ||
+    /loading chunk [\w-]+ failed/i.test(msg) ||
+    /loading css chunk/i.test(msg)
+  );
+}
+
+function lazyWithRetry<T extends React.ComponentType<unknown>>(
+  importer: () => Promise<{ default: T }>
+) {
+  return lazy(async () => {
+    try {
+      return await importer();
+    } catch (firstError) {
+      if (!isChunkLoadFailure(firstError)) {
+        throw firstError;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 250));
+      try {
+        return await importer();
+      } catch (secondError) {
+        try {
+          const key = 'chatly_chunk_reload_at';
+          const last = Number(window.sessionStorage.getItem(key) || '0');
+          if (Date.now() - last > 15_000) {
+            window.sessionStorage.setItem(key, String(Date.now()));
+            window.location.reload();
+            return new Promise<{ default: T }>(() => {});
+          }
+        } catch {
+          window.location.reload();
+          return new Promise<{ default: T }>(() => {});
+        }
+        throw secondError;
+      }
+    }
+  });
+}
+
+const LandingPage = lazyWithRetry(() => import('../pages/LandingPage/LandingPage'));
+const RegisterPage = lazyWithRetry(() => import('../pages/Register/RegisterPage'));
+const EmailVerificationPage = lazyWithRetry(() => import('../pages/EmailVerification/EmailVerificationPage'));
+const CompleteProfilePage = lazyWithRetry(() => import('../pages/CompleteProfile/CompleteProfilePage'));
+const LoginPage = lazyWithRetry(() => import('../pages/Login/LoginPage'));
+const ForgotPasswordPage = lazyWithRetry(() => import('../pages/ForgotPassword/ForgotPasswordPage'));
+const ResetPasswordPage = lazyWithRetry(() => import('../pages/ResetPassword/ResetPasswordPage'));
+const MainChatPage = lazyWithRetry(() => import('../pages/MainChat/MainChatPage'));
+const JoinGroupPage = lazyWithRetry(() => import('../pages/JoinGroup/JoinGroupPage'));
+const ProfilePage = lazyWithRetry(() => import('../pages/Profile/ProfilePage'));
+const UserSearchPage = lazyWithRetry(() => import('../pages/UserSearch/UserSearchPage'));
+const FriendsPage = lazyWithRetry(() => import('../pages/Friends/FriendsPage'));
+const GroupChatPage = lazyWithRetry(() => import('../pages/GroupChat/GroupChatPage'));
+const SettingsPage = lazyWithRetry(() => import('../pages/Settings/SettingsPage'));
+const PrivacySettingsPage = lazyWithRetry(() => import('../pages/Settings/PrivacySettingsPage'));
+const DesktopAuthPage = lazyWithRetry(() => import('../pages/DesktopAuth/DesktopAuthPage'));
+const CallPage = lazyWithRetry(() => import('../pages/Call/CallPage'));
+const AdminPage = lazyWithRetry(() => import('../pages/Admin/AdminPage'));
+const MyDocumentPage = lazyWithRetry(() => import('../pages/MyDocument/MyDocumentPage'));
+const NotFoundPage = lazyWithRetry(() => import('../pages/NotFound/NotFoundPage'));
 
 const PENDING_JOIN_KEY = 'chatly_pending_join_path';
 
