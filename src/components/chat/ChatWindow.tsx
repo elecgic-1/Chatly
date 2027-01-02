@@ -51,6 +51,8 @@ import {
   FolderLock,
   Zap,
   Settings,
+  MoreHorizontal,
+  CheckSquare,
 } from 'lucide-react';
 import { getCallLogDisplay, parseCallLog } from '../../utils/callLog';
 import { Avatar } from '../common/Avatar';
@@ -70,6 +72,10 @@ import { ScheduleMessageModal } from './ScheduleMessageModal';
 import { ShareContactModal } from './ShareContactModal';
 import { CreateReminderModal } from './CreateReminderModal';
 import { QuickRepliesModal } from './QuickRepliesModal';
+import {
+  MessageActionMenu,
+  type MessageActionMenuTarget,
+} from './MessageActionMenu';
 import {
   ScreenCaptureCropModal,
   type ScreenCapturePayload,
@@ -190,6 +196,7 @@ interface ChatWindowProps {
   onStartCall: (callType: CallType) => void;
   onOpenPollModal: () => void;
   onForwardMessage: (msg: ChatMessage) => void;
+  onForwardMessages?: (msgs: ChatMessage[]) => void;
   onOpenLightbox: (
     url: string,
     title?: string,
@@ -243,6 +250,7 @@ export function ChatWindow({
   onStartCall,
   onOpenPollModal,
   onForwardMessage,
+  onForwardMessages,
   onOpenLightbox,
   onUnblockPartner,
   onLeftGroup,
@@ -301,6 +309,16 @@ export function ChatWindow({
   const [capturingScreen, setCapturingScreen] = useState(false);
   const [sendAsViewOnce, setSendAsViewOnce] = useState(false);
   const [viewOnceViewerMsg, setViewOnceViewerMsg] = useState<ChatMessage | null>(null);
+  const [actionMenuTarget, setActionMenuTarget] = useState<MessageActionMenuTarget | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedMsgIds, setSelectedMsgIds] = useState<Set<string>>(() => new Set());
+  const [bulkConfirm, setBulkConfirm] = useState<{
+    action: 'delete' | 'unsend';
+    count: number;
+  } | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
   const draftConvIdRef = useRef<string>('');
   const canCaptureScreen =
     typeof window !== 'undefined' && Boolean(window.chatlyDesktop?.captureScreen);
@@ -530,6 +548,10 @@ export function ChatWindow({
     setViewOnceViewerMsg(null);
     setShowEmojiPicker(false);
     setReactingMessageId(null);
+    setActionMenuTarget(null);
+    setSelectMode(false);
+    setSelectedMsgIds(new Set());
+    setBulkConfirm(null);
     setSearchTerm('');
     setSearchMatchIdx(0);
     setIsRecordingVoice(false);
@@ -568,8 +590,19 @@ export function ChatWindow({
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setShowEmojiPicker(false);
-        setReactingMessageId(null);
+        if (actionMenuTarget) {
+          setActionMenuTarget(null);
+          return;
+        }
+        if (showEmojiPicker || reactingMessageId) {
+          setShowEmojiPicker(false);
+          setReactingMessageId(null);
+          return;
+        }
+        if (selectMode) {
+          setSelectMode(false);
+          setSelectedMsgIds(new Set());
+        }
       }
     };
     const handlePointerDown = (e: MouseEvent) => {
@@ -586,7 +619,7 @@ export function ChatWindow({
       window.removeEventListener('keydown', handleKey);
       document.removeEventListener('mousedown', handlePointerDown);
     };
-  }, []);
+  }, [actionMenuTarget, showEmojiPicker, reactingMessageId, selectMode]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
@@ -639,6 +672,140 @@ export function ChatWindow({
       }),
     [messages, currentUser.uid, nowMs]
   );
+
+  const selectableMessages = useMemo(
+    () => nonDeletedMessages.filter((m) => m.type !== 'system' && m.type !== 'call'),
+    [nonDeletedMessages]
+  );
+
+  const selectedMessages = useMemo(
+    () => selectableMessages.filter((m) => selectedMsgIds.has(m.id)),
+    [selectableMessages, selectedMsgIds]
+  );
+
+  const selectedUnsendable = useMemo(
+    () => selectedMessages.filter((m) => m.senderId === currentUser.uid && !m.unsent),
+    [selectedMessages, currentUser.uid]
+  );
+
+  const selectedForwardable = useMemo(
+    () => selectedMessages.filter((m) => !m.unsent && !m.viewOnce),
+    [selectedMessages]
+  );
+
+  const selectedCopyable = useMemo(
+    () =>
+      selectedMessages.filter(
+        (m) => !m.unsent && m.content && !isSpecialMessageContent(m.content) && m.type !== 'poll'
+      ),
+    [selectedMessages]
+  );
+
+  const clearLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  }, []);
+
+  useEffect(() => () => clearLongPress(), [clearLongPress]);
+
+  const toggleSelectMessage = useCallback((msgId: string) => {
+    setSelectedMsgIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(msgId)) next.delete(msgId);
+      else next.add(msgId);
+      return next;
+    });
+  }, []);
+
+  const exitSelectMode = useCallback(() => {
+    setSelectMode(false);
+    setSelectedMsgIds(new Set());
+    setBulkConfirm(null);
+  }, []);
+
+  const handleBulkCopy = useCallback(() => {
+    if (selectedCopyable.length === 0) return;
+    const text =
+      selectedCopyable.length === 1
+        ? selectedCopyable[0].content
+        : selectedCopyable
+            .map((m) => {
+              const p = profilesMap[m.senderId];
+              const name =
+                (m.senderId === currentUser.uid ? currentUser.displayName : p?.displayName) ||
+                m.senderName ||
+                '';
+              return name ? `[${name}]: ${m.content}` : m.content;
+            })
+            .join('\n');
+    navigator.clipboard?.writeText(text).catch(() => {});
+    showToast(
+      selectedCopyable.length === 1
+        ? t('chat.msgCopied')
+        : t('cw.bulkCopiedToast', { count: selectedCopyable.length }),
+      'info'
+    );
+    exitSelectMode();
+  }, [selectedCopyable, profilesMap, currentUser, showToast, t, exitSelectMode]);
+
+  const handleBulkForward = useCallback(() => {
+    if (selectedForwardable.length === 0) return;
+    if (onForwardMessages) {
+      onForwardMessages(selectedForwardable);
+    } else {
+      onForwardMessage(selectedForwardable[0]);
+    }
+    exitSelectMode();
+  }, [selectedForwardable, onForwardMessages, onForwardMessage, exitSelectMode]);
+
+  const handleBulkConfirmExecute = useCallback(async () => {
+    if (!bulkConfirm || bulkBusy) return;
+    setBulkBusy(true);
+    try {
+      if (bulkConfirm.action === 'delete') {
+        const targets = selectedMessages;
+        const results = await Promise.allSettled(
+          targets.map((m) => deleteMessageForMe(conversation.id, m.id, currentUser.uid))
+        );
+        const okCount = results.filter((r) => r.status === 'fulfilled').length;
+        if (okCount > 0) {
+          showToast(t('cw.bulkDeletedToast', { count: okCount }), 'success');
+        } else {
+          showToast(t('common.error'), 'error');
+        }
+      } else {
+        const targets = selectedUnsendable;
+        const latestMsgId = nonDeletedMessages[nonDeletedMessages.length - 1]?.id;
+        const results = await Promise.allSettled(
+          targets.map((m) => unsendMessage(conversation.id, m.id, m.id === latestMsgId))
+        );
+        const okCount = results.filter((r) => r.status === 'fulfilled').length;
+        if (okCount > 0) {
+          showToast(t('cw.bulkUnsentToast', { count: okCount }), 'success');
+        } else {
+          showToast(t('common.error'), 'error');
+        }
+      }
+      exitSelectMode();
+    } finally {
+      setBulkBusy(false);
+      setBulkConfirm(null);
+    }
+  }, [
+    bulkConfirm,
+    bulkBusy,
+    selectedMessages,
+    selectedUnsendable,
+    nonDeletedMessages,
+    conversation.id,
+    currentUser.uid,
+    showToast,
+    t,
+    exitSelectMode,
+  ]);
 
   const disappearingLabel = useMemo(() => {
     const sec = conversation.disappearingDurationSec || 0;
@@ -1812,11 +1979,52 @@ export function ChatWindow({
             const isStandaloneVisualMedia =
               hasOnlyVisualMedia && !msg.content && !msg.replyTo && !msg.forwarded;
 
+            const isSelected = selectMode && selectedMsgIds.has(msg.id);
+            const openMenuForMessage = (opts: {
+              mode: 'popover' | 'sheet';
+              anchorRect?: DOMRect;
+              point?: { x: number; y: number };
+              showQuickReactions?: boolean;
+            }) => {
+              setReactingMessageId(null);
+              setActionMenuTarget({
+                message: msg,
+                mode: opts.mode,
+                anchorRect: opts.anchorRect
+                  ? {
+                      top: opts.anchorRect.top,
+                      bottom: opts.anchorRect.bottom,
+                      left: opts.anchorRect.left,
+                      right: opts.anchorRect.right,
+                    }
+                  : undefined,
+                point: opts.point,
+                showQuickReactions: Boolean(opts.showQuickReactions),
+                preview: previewForAction,
+                isMine,
+                canCopy: Boolean(msg.content && !isSpecialMessage && msg.type !== 'poll'),
+                canEdit: Boolean(isMine && !msg.unsent && msg.type === 'text' && !isSpecialMessage),
+                canSaveToMyDoc: Boolean(!isSpecialMessage && !msg.viewOnce && !msg.unsent),
+                savingToMyDoc: savingToDocId === msg.id,
+              });
+            };
+
             return (
               <div
                 key={msg.id}
                 id={`msg-${msg.id}`}
+                onClick={() => {
+                  if (selectMode) toggleSelectMessage(msg.id);
+                }}
                 className={`transition-all rounded-2xl ${
+                  selectMode ? 'cursor-pointer px-2 py-0.5 -mx-2 select-none' : ''
+                } ${
+                  isSelected
+                    ? 'bg-[#2563EB]/10 dark:bg-[#60A5FA]/14'
+                    : selectMode
+                      ? 'hover:bg-[#EFEFEC]/70 dark:hover:bg-[#232320]/60'
+                      : ''
+                } ${
                   isHighlighted ? 'ring-2 ring-[#2563EB]/50 bg-[#2563EB]/5 p-1 -m-1' : ''
                 }`}
               >
@@ -1835,6 +2043,20 @@ export function ChatWindow({
                     isMine ? 'justify-end' : 'justify-start'
                   } ${sameSenderAsPrev ? 'mt-0.5' : 'mt-3'}`}
                 >
+                  {selectMode && (
+                    <div className={`shrink-0 self-center pr-1 ${isMine ? 'mr-auto' : ''}`}>
+                      <span
+                        className={`w-5 h-5 rounded-full flex items-center justify-center border-2 transition-colors ${
+                          isSelected
+                            ? 'bg-[#2563EB] border-[#2563EB] text-white'
+                            : 'border-[#C8C8C0] dark:border-[#44443E] bg-white dark:bg-[#181816]'
+                        }`}
+                      >
+                        {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                      </span>
+                    </div>
+                  )}
+
                   {!isMine && (
                     <div className="w-7 shrink-0">
                       {!sameSenderAsPrev && (
@@ -1860,11 +2082,13 @@ export function ChatWindow({
 
                     <div
                       className="relative flex items-center gap-1.5"
-                      onClick={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        if (!selectMode) e.stopPropagation();
+                      }}
                     >
-                      {/* Hover Actions (left side for mine) */}
-                      {isMine && !msg.unsent && (
-                        <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 bg-[#FFFFFF] dark:bg-[#181816] border border-[#E4E4E0] dark:border-[#2C2C28] rounded-lg px-1 py-0.5 shadow-xs">
+                      {/* Minimal Zalo-style Hover Actions (left side for mine) */}
+                      {!selectMode && isMine && !msg.unsent && (
+                        <div className="hidden sm:flex opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity items-center gap-0.5 bg-[#FFFFFF] dark:bg-[#181816] border border-[#E4E4E0] dark:border-[#2C2C28] rounded-lg px-1 py-0.5 shadow-xs">
                           <button
                             type="button"
                             onClick={() =>
@@ -1894,110 +2118,83 @@ export function ChatWindow({
                           >
                             <Reply className="w-3.5 h-3.5" />
                           </button>
-                          {msg.type === 'text' && !isSpecialMessage && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingMsg(msg);
-                                setDraft(msg.content);
-                              }}
-                              title={t('chat.edit')}
-                              className="p-1 text-[#6E6E68] hover:text-[#2563EB] dark:hover:text-[#60A5FA] cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
                           <button
                             type="button"
-                            onClick={() =>
-                              unsendMessage(conversation.id, msg.id, isLatestMessage).catch((e) =>
-                                showToast(t('common.error'), 'error', e.message)
-                              )
+                            onClick={(e) =>
+                              openMenuForMessage({
+                                mode: 'popover',
+                                anchorRect: e.currentTarget.getBoundingClientRect(),
+                              })
                             }
-                            title={t('cw.unsend')}
-                            className="p-1 text-[#6E6E68] hover:text-rose-600 cursor-pointer"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onForwardMessage(msg)}
-                            title={t('chat.forward')}
+                            title={t('cw.moreActions')}
                             className="p-1 text-[#6E6E68] hover:text-[#2563EB] dark:hover:text-[#60A5FA] cursor-pointer"
                           >
-                            <Forward className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              pinConversationMessage(
-                                conversation.id,
-                                msg.id,
-                                previewForAction
-                              )
-                            }
-                            title={t('chat.pin')}
-                            className="p-1 text-[#6E6E68] hover:text-[#2563EB] dark:hover:text-[#60A5FA] cursor-pointer"
-                          >
-                            <Pin className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setInfoModalState({ message: msg, tab: 'seen' })}
-                            title={t('msgInfo.title')}
-                            className="p-1 text-[#6E6E68] hover:text-[#2563EB] dark:hover:text-[#60A5FA] cursor-pointer"
-                          >
-                            <Info className="w-3.5 h-3.5" />
-                          </button>
-                          {!isSpecialMessage && !msg.viewOnce && (
-                            <button
-                              type="button"
-                              disabled={savingToDocId === msg.id}
-                              onClick={() => void handleSaveMsgToMyDoc(msg)}
-                              title={t('myDoc.saveFromChatBtn')}
-                              className="p-1 text-[#6E6E68] hover:text-[#2563EB] dark:hover:text-[#60A5FA] cursor-pointer disabled:opacity-50"
-                            >
-                              <FolderLock className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              deleteMessageForMe(conversation.id, msg.id, currentUser.uid).catch(
-                                (e) => showToast(t('common.error'), 'error', e?.message)
-                              )
-                            }
-                            title={t('cw.deleteForMe')}
-                            className="p-1 text-[#6E6E68] hover:text-rose-600 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <MoreHorizontal className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       )}
-                      {msg.unsent && (
+                      {!selectMode && msg.unsent && (
                         <div
-                          className={`opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 bg-[#FFFFFF] dark:bg-[#181816] border border-[#E4E4E0] dark:border-[#2C2C28] rounded-lg px-1 py-0.5 shadow-xs ${
+                          className={`hidden sm:flex opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity items-center gap-0.5 bg-[#FFFFFF] dark:bg-[#181816] border border-[#E4E4E0] dark:border-[#2C2C28] rounded-lg px-1 py-0.5 shadow-xs ${
                             isMine ? '' : 'order-last'
                           }`}
                         >
                           <button
                             type="button"
-                            onClick={() =>
-                              deleteMessageForMe(conversation.id, msg.id, currentUser.uid).catch(
-                                (e) => showToast(t('common.error'), 'error', e?.message)
-                              )
+                            onClick={(e) =>
+                              openMenuForMessage({
+                                mode: 'popover',
+                                anchorRect: e.currentTarget.getBoundingClientRect(),
+                              })
                             }
-                            title={t('cw.deleteForMe')}
-                            className="p-1 text-[#6E6E68] hover:text-rose-600 cursor-pointer"
+                            title={t('cw.moreActions')}
+                            className="p-1 text-[#6E6E68] hover:text-[#2563EB] dark:hover:text-[#60A5FA] cursor-pointer"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <MoreHorizontal className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       )}
 
                       {/* Bubble */}
                       <div
-                        className={`rounded-2xl text-sm leading-relaxed break-words ${
+                        onContextMenu={(e) => {
+                          if (selectMode) return;
+                          e.preventDefault();
+                          openMenuForMessage({
+                            mode: window.innerWidth < 640 ? 'sheet' : 'popover',
+                            point: { x: e.clientX, y: e.clientY },
+                            showQuickReactions: true,
+                          });
+                        }}
+                        onTouchStart={(e) => {
+                          if (selectMode) return;
+                          const touch = e.touches[0];
+                          if (!touch) return;
+                          longPressStartRef.current = { x: touch.clientX, y: touch.clientY };
+                          longPressTimerRef.current = window.setTimeout(() => {
+                            if (typeof navigator !== 'undefined' && navigator.vibrate) {
+                              navigator.vibrate(15);
+                            }
+                            openMenuForMessage({
+                              mode: 'sheet',
+                              showQuickReactions: true,
+                            });
+                            clearLongPress();
+                          }, 420);
+                        }}
+                        onTouchMove={(e) => {
+                          if (!longPressStartRef.current) return;
+                          const touch = e.touches[0];
+                          if (!touch) return;
+                          const dx = Math.abs(touch.clientX - longPressStartRef.current.x);
+                          const dy = Math.abs(touch.clientY - longPressStartRef.current.y);
+                          if (dx > 10 || dy > 10) clearLongPress();
+                        }}
+                        onTouchEnd={clearLongPress}
+                        onTouchCancel={clearLongPress}
+                        className={`rounded-2xl text-sm leading-relaxed break-words select-none sm:select-text ${
+                          selectMode ? 'pointer-events-none' : ''
+                        } ${
                           stickerDef || contactCard
                             ? 'p-0 bg-transparent shadow-none border-0'
                             : isStandaloneVisualMedia
@@ -2359,9 +2556,9 @@ export function ChatWindow({
                         )}
                       </div>
 
-                      {/* Hover Actions (right side for partner) */}
-                      {!isMine && !msg.unsent && (
-                        <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 bg-[#FFFFFF] dark:bg-[#181816] border border-[#E4E4E0] dark:border-[#2C2C28] rounded-lg px-1 py-0.5 shadow-xs">
+                      {/* Minimal Zalo-style Hover Actions (right side for partner) */}
+                      {!selectMode && !isMine && !msg.unsent && (
+                        <div className="hidden sm:flex opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity items-center gap-0.5 bg-[#FFFFFF] dark:bg-[#181816] border border-[#E4E4E0] dark:border-[#2C2C28] rounded-lg px-1 py-0.5 shadow-xs">
                           <button
                             type="button"
                             onClick={() =>
@@ -2391,71 +2588,18 @@ export function ChatWindow({
                           >
                             <Reply className="w-3.5 h-3.5" />
                           </button>
-                          {msg.content && !isSpecialMessage && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                navigator.clipboard.writeText(msg.content);
-                                showToast(t('chat.msgCopied'), 'info');
-                              }}
-                              title={t('chat.copy')}
-                              className="p-1 text-[#6E6E68] hover:text-[#2563EB] dark:hover:text-[#60A5FA] cursor-pointer"
-                            >
-                              <Copy className="w-3.5 h-3.5" />
-                            </button>
-                          )}
                           <button
                             type="button"
-                            onClick={() => onForwardMessage(msg)}
-                            title={t('chat.forward')}
-                            className="p-1 text-[#6E6E68] hover:text-[#2563EB] dark:hover:text-[#60A5FA] cursor-pointer"
-                          >
-                            <Forward className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              pinConversationMessage(
-                                conversation.id,
-                                msg.id,
-                                previewForAction
-                              )
+                            onClick={(e) =>
+                              openMenuForMessage({
+                                mode: 'popover',
+                                anchorRect: e.currentTarget.getBoundingClientRect(),
+                              })
                             }
-                            title={t('chat.pin')}
+                            title={t('cw.moreActions')}
                             className="p-1 text-[#6E6E68] hover:text-[#2563EB] dark:hover:text-[#60A5FA] cursor-pointer"
                           >
-                            <Pin className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setInfoModalState({ message: msg, tab: 'seen' })}
-                            title={t('msgInfo.title')}
-                            className="p-1 text-[#6E6E68] hover:text-[#2563EB] dark:hover:text-[#60A5FA] cursor-pointer"
-                          >
-                            <Info className="w-3.5 h-3.5" />
-                          </button>
-                          {!isSpecialMessage && !msg.viewOnce && (
-                            <button
-                              type="button"
-                              disabled={savingToDocId === msg.id}
-                              onClick={() => void handleSaveMsgToMyDoc(msg)}
-                              title={t('myDoc.saveFromChatBtn')}
-                              className="p-1 text-[#6E6E68] hover:text-[#2563EB] dark:hover:text-[#60A5FA] cursor-pointer disabled:opacity-50"
-                            >
-                              <FolderLock className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              deleteMessageForMe(conversation.id, msg.id, currentUser.uid).catch(
-                                (e) => showToast(t('common.error'), 'error', e?.message)
-                              )
-                            }
-                            title={t('cw.deleteForMe')}
-                            className="p-1 text-[#6E6E68] hover:text-rose-600 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <MoreHorizontal className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       )}
@@ -2700,7 +2844,92 @@ export function ChatWindow({
       {/* Detached Floating Composer Dock */}
       <div className="px-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-1 sm:px-5 sm:pb-4 shrink-0">
         <div className="max-w-[820px] mx-auto rounded-2xl border border-[#DFDFDA] dark:border-[#282825] bg-[#FFFFFF] dark:bg-[#181816] p-2 sm:p-3 shadow-[0_8px_24px_rgba(20,20,19,0.06)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.45)]">
-        {isBlocked ? (
+        {selectMode ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1 py-0.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={exitSelectMode}
+                aria-label={t('common.cancel')}
+                className="p-1.5 rounded-lg text-[#6E6E68] dark:text-[#9A9A92] hover:bg-[#EFEFEC] dark:hover:bg-[#232320] cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <span className="text-xs sm:text-sm font-semibold text-[#141413] dark:text-[#F5F4F0] tabular-nums whitespace-nowrap">
+                {t('cw.selectedCount', { count: selectedMessages.length })}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedMessages.length === selectableMessages.length) {
+                    setSelectedMsgIds(new Set());
+                  } else {
+                    setSelectedMsgIds(new Set(selectableMessages.map((m) => m.id)));
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-[#2563EB] dark:text-[#60A5FA] hover:bg-[#2563EB]/10 cursor-pointer whitespace-nowrap"
+              >
+                <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {selectedMessages.length === selectableMessages.length
+                    ? t('cw.clearSelection')
+                    : t('cw.selectAll')}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={selectedCopyable.length === 0 || bulkBusy}
+                onClick={handleBulkCopy}
+                title={t('chat.copy')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#DFDFDA] dark:border-[#2C2C28] text-xs font-medium text-[#141413] dark:text-[#F5F4F0] hover:bg-[#F4F4F1] dark:hover:bg-[#232320] disabled:opacity-40 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{t('chat.copy')}</span>
+              </button>
+              <button
+                type="button"
+                disabled={selectedForwardable.length === 0 || bulkBusy}
+                onClick={handleBulkForward}
+                title={t('chat.forward')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#DFDFDA] dark:border-[#2C2C28] text-xs font-medium text-[#141413] dark:text-[#F5F4F0] hover:bg-[#F4F4F1] dark:hover:bg-[#232320] disabled:opacity-40 cursor-pointer"
+              >
+                <Forward className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{t('chat.forward')}</span>
+              </button>
+              {selectedUnsendable.length > 0 && (
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() =>
+                    setBulkConfirm({ action: 'unsend', count: selectedUnsendable.length })
+                  }
+                  title={t('cw.unsend')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-rose-500/30 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-40 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">
+                    {t('cw.unsend')} ({selectedUnsendable.length})
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={selectedMessages.length === 0 || bulkBusy}
+                onClick={() =>
+                  setBulkConfirm({ action: 'delete', count: selectedMessages.length })
+                }
+                title={t('cw.deleteForMe')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{t('cw.deleteForMe')}</span>
+              </button>
+            </div>
+          </div>
+        ) : isBlocked ? (
           <div className="flex items-center justify-between gap-4 rounded-xl bg-[#EFEFEC] dark:bg-[#232320] px-4 py-3 text-xs text-[#6E6E68] dark:text-[#D5D4CE]">
             <span>{t('chat.blockedBanner')}</span>
             <button
@@ -3394,6 +3623,98 @@ export function ChatWindow({
         open={showQuickRepliesModal}
         uid={currentUser.uid}
         onClose={() => setShowQuickRepliesModal(false)}
+      />
+
+      <MessageActionMenu
+        target={actionMenuTarget}
+        onClose={() => setActionMenuTarget(null)}
+        onReact={(msg, emoji) => {
+          void toggleMessageReaction({
+            conversationId: conversation.id,
+            messageId: msg.id,
+            emoji,
+            uid: currentUser.uid,
+            currentReactions: msg.reactions,
+          });
+        }}
+        onReply={(msg) => {
+          const senderLabel =
+            msg.senderId === currentUser.uid
+              ? currentUser.displayName
+              : conversation.nicknames?.[msg.senderId] ||
+                profilesMap[msg.senderId]?.displayName ||
+                msg.senderName ||
+                t('cw.member');
+          setReplyTo({
+            messageId: msg.id,
+            senderId: msg.senderId,
+            senderName: senderLabel,
+            content:
+              getSpecialMessagePreview(msg.content, language) ||
+              msg.content ||
+              `[${t('cw.attachment')}]`,
+            type: msg.type,
+          });
+          requestAnimationFrame(() => composerTextareaRef.current?.focus());
+        }}
+        onCopy={(msg) => {
+          navigator.clipboard?.writeText(msg.content).catch(() => {});
+          showToast(t('chat.msgCopied'), 'info');
+        }}
+        onSaveToMyDoc={(msg) => void handleSaveMsgToMyDoc(msg)}
+        onForward={(msg) => onForwardMessage(msg)}
+        onPin={(msg) => {
+          const preview =
+            getSpecialMessagePreview(msg.content, language) ||
+            msg.content ||
+            t('cw.attachment');
+          void pinConversationMessage(conversation.id, msg.id, preview);
+        }}
+        onEdit={(msg) => {
+          setEditingMsg(msg);
+          setDraft(msg.content);
+          requestAnimationFrame(() => composerTextareaRef.current?.focus());
+        }}
+        onInfo={(msg) => setInfoModalState({ message: msg, tab: 'seen' })}
+        onSelectMultiple={(msg) => {
+          setSelectMode(true);
+          setSelectedMsgIds(new Set([msg.id]));
+        }}
+        onUnsend={(msg) => {
+          const isLatest = nonDeletedMessages[nonDeletedMessages.length - 1]?.id === msg.id;
+          unsendMessage(conversation.id, msg.id, isLatest).catch((e) =>
+            showToast(t('common.error'), 'error', e?.message)
+          );
+        }}
+        onDeleteForMe={(msg) => {
+          deleteMessageForMe(conversation.id, msg.id, currentUser.uid).catch((e) =>
+            showToast(t('common.error'), 'error', e?.message)
+          );
+        }}
+      />
+
+      <ConfirmModal
+        open={Boolean(bulkConfirm)}
+        title={
+          bulkConfirm?.action === 'unsend'
+            ? t('cw.bulkUnsendTitle', { count: bulkConfirm.count })
+            : t('cw.bulkDeleteTitle', { count: bulkConfirm?.count || 0 })
+        }
+        description={
+          bulkConfirm?.action === 'unsend'
+            ? t('cw.bulkUnsendDesc')
+            : t('cw.bulkDeleteDesc')
+        }
+        confirmLabel={
+          bulkConfirm?.action === 'unsend' ? t('cw.unsend') : t('cw.deleteForMe')
+        }
+        cancelLabel={t('common.cancel')}
+        danger
+        loading={bulkBusy}
+        onConfirm={() => void handleBulkConfirmExecute()}
+        onCancel={() => {
+          if (!bulkBusy) setBulkConfirm(null);
+        }}
       />
 
       {viewOnceViewerMsg &&

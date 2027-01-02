@@ -192,7 +192,7 @@ export default function MainChatPage() {
   const [showCreateGroupModal, setShowCreateGroupModal] = useState(false);
   const [showCreatePollModal, setShowCreatePollModal] = useState(false);
   const [showStatusNoteModal, setShowStatusNoteModal] = useState(false);
-  const [forwardingMessage, setForwardingMessage] = useState<ChatMessage | null>(null);
+  const [forwardingMessages, setForwardingMessages] = useState<ChatMessage[]>([]);
   const [sidebarReportTarget, setSidebarReportTarget] = useState<{
     user: UserPublicProfile;
     conversationId: string;
@@ -465,9 +465,16 @@ export default function MainChatPage() {
     return subscribeChatDrafts(profile.uid, setDraftsMap);
   }, [profile?.uid]);
 
-  // Re-lock hidden chat authorization when navigating away
+  // Re-lock hidden chat authorization only after leaving the authorized conversation
+  const prevRouteConvIdRef = useRef<string | undefined>(routeConvId);
   useEffect(() => {
-    if (authorizedHiddenConvId && routeConvId !== authorizedHiddenConvId) {
+    const prev = prevRouteConvIdRef.current;
+    prevRouteConvIdRef.current = routeConvId;
+    if (
+      authorizedHiddenConvId &&
+      prev === authorizedHiddenConvId &&
+      routeConvId !== authorizedHiddenConvId
+    ) {
       setAuthorizedHiddenConvId(null);
     }
   }, [routeConvId, authorizedHiddenConvId]);
@@ -1351,7 +1358,8 @@ export default function MainChatPage() {
                   setShowCreatePollModal(true);
                 }
               }}
-              onForwardMessage={(msg) => setForwardingMessage(msg)}
+              onForwardMessage={(msg) => setForwardingMessages([msg])}
+              onForwardMessages={(msgs) => setForwardingMessages(msgs)}
               onOpenLightbox={(url, title, kind, gallery) => {
                 const index = gallery ? Math.max(0, gallery.findIndex((g) => g.url === url)) : 0;
                 setLightboxMedia({ url, title, kind, gallery, index });
@@ -1721,27 +1729,34 @@ export default function MainChatPage() {
       />
 
       <ForwardModal
-        message={forwardingMessage}
+        messages={forwardingMessages}
         conversations={conversations}
         profilesMap={profilesMap}
         currentUid={profile.uid}
         onForward={async (targetConv) => {
-          if (!forwardingMessage) return;
-          await sendMessage({
-            conversationId: targetConv.id,
-            senderId: profile.uid,
-            senderName: profile.displayName,
-            participants: targetConv.participants,
-            content: forwardingMessage.content,
-            type: forwardingMessage.type,
-            attachments: forwardingMessage.attachments,
-            poll: forwardingMessage.poll,
-            forwarded: true,
-            disappearingDurationSec: targetConv.disappearingDurationSec,
-          });
-          showToast(t('chat.msgForwarded'), 'success');
+          if (forwardingMessages.length === 0) return;
+          for (const msg of forwardingMessages) {
+            await sendMessage({
+              conversationId: targetConv.id,
+              senderId: profile.uid,
+              senderName: profile.displayName,
+              participants: targetConv.participants,
+              content: msg.content,
+              type: msg.type,
+              attachments: msg.attachments,
+              poll: msg.poll,
+              forwarded: true,
+              disappearingDurationSec: targetConv.disappearingDurationSec,
+            });
+          }
+          showToast(
+            forwardingMessages.length > 1
+              ? t('cw.bulkForwardedToast', { count: forwardingMessages.length })
+              : t('chat.msgForwarded'),
+            'success'
+          );
         }}
-        onClose={() => setForwardingMessage(null)}
+        onClose={() => setForwardingMessages([])}
       />
 
       <ReportUserModal

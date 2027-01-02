@@ -5,7 +5,8 @@ import { useLanguage } from '../../contexts/LanguageContext';
 import type { ChatMessage, Conversation, UserPublicProfile } from '../../types/chatly';
 
 interface ForwardModalProps {
-  message: ChatMessage | null;
+  message?: ChatMessage | null;
+  messages?: ChatMessage[];
   conversations: Conversation[];
   profilesMap: Record<string, UserPublicProfile>;
   currentUid: string;
@@ -15,6 +16,7 @@ interface ForwardModalProps {
 
 export function ForwardModal({
   message,
+  messages,
   conversations,
   profilesMap,
   currentUid,
@@ -23,17 +25,18 @@ export function ForwardModal({
 }: ForwardModalProps) {
   const { t } = useLanguage();
   const [sendingId, setSendingId] = useState<string | null>(null);
+  const count = messages?.length || (message ? 1 : 0);
 
   useEffect(() => {
-    if (!message) return;
+    if (count === 0) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [message, onClose]);
+  }, [count, onClose]);
 
-  if (!message) return null;
+  if (count === 0) return null;
 
   const getTitle = (conv: Conversation) => {
     if (conv.type === 'group') return conv.groupName || t('chat.groupChat');
@@ -59,10 +62,11 @@ export function ForwardModal({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-[#E4E4E0] dark:border-[#282825]">
-          <div className="flex items-center gap-2">
-            <Forward className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />
-            <h2 className="font-display text-base font-semibold text-[#141413] dark:text-[#F5F4F0]">
+          <div className="flex items-center gap-2 min-w-0">
+            <Forward className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
+            <h2 className="font-display text-base font-semibold text-[#141413] dark:text-[#F5F4F0] truncate">
               {t('modal.forwardTitle')}
+              {count > 1 ? ` (${count})` : ''}
             </h2>
           </div>
           <button
