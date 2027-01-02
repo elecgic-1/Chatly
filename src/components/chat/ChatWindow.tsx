@@ -1018,6 +1018,10 @@ export function ChatWindow({
     avatar?: string;
   }) => {
     if (isBlocked || isMessageRestricted) return;
+    const directRecipientUid = !isGroup
+      ? partner?.uid || conversation.participants.find((id) => id !== currentUser.uid)
+      : undefined;
+    if (directRecipientUid && contact.uid === directRecipientUid) return;
     isNearBottomRef.current = true;
     await sendMessage({
       conversationId: conversation.id,
@@ -2059,6 +2063,9 @@ export function ChatWindow({
                               const openedByMe = Boolean(msg.viewOnceOpenedBy?.includes(currentUser.uid));
 
                               if (isMine) {
+                                const openedByOther = Boolean(
+                                  msg.viewOnceOpenedBy?.some((id) => id !== currentUser.uid)
+                                );
                                 return (
                                   <div className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-white/15 border border-white/20 text-xs mb-1">
                                     <span className="w-6 h-6 rounded-full border border-dashed border-current flex items-center justify-center font-mono text-[10px] font-bold shrink-0">
@@ -2066,7 +2073,9 @@ export function ChatWindow({
                                     </span>
                                     <div className="min-w-0">
                                       <p className="font-semibold truncate">{mediaLabel}</p>
-                                      <p className="text-[10px] opacity-80">{t('viewOnce.sentHint')}</p>
+                                      <p className="text-[10px] opacity-80">
+                                        {openedByOther ? t('viewOnce.opened') : t('viewOnce.sentHint')}
+                                      </p>
                                     </div>
                                   </div>
                                 );
@@ -3317,6 +3326,15 @@ export function ChatWindow({
         open={showContactModal}
         currentUser={currentUser}
         friends={friends}
+        excludedUids={
+          !isGroup
+            ? [
+                partner?.uid ||
+                  conversation.participants.find((id) => id !== currentUser.uid) ||
+                  '',
+              ].filter(Boolean)
+            : []
+        }
         onSendCard={handleSendContactCard}
         onClose={() => setShowContactModal(false)}
       />

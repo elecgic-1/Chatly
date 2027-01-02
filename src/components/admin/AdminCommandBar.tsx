@@ -173,8 +173,10 @@ const DURATION_PRESETS: DurationPreset[] = [
 
 type SuggestionItem =
   | {
-      kind: 'command';
+      kind: 'command' | 'subcommand';
       key: string;
+      label: string;
+      matchQuery: string;
       syntax: string;
       desc: string;
       insertValue: string;
@@ -182,6 +184,8 @@ type SuggestionItem =
   | {
       kind: 'user';
       key: string;
+      label: string;
+      matchQuery: string;
       username: string;
       displayName: string;
       avatar?: string;
@@ -191,10 +195,27 @@ type SuggestionItem =
   | {
       kind: 'duration';
       key: string;
+      label: string;
+      matchQuery: string;
       durationValue: string;
       desc: string;
       insertValue: string;
     };
+
+function renderHighlightedText(text: string, query: string) {
+  if (!query) return text;
+  const idx = text.toLowerCase().indexOf(query.toLowerCase());
+  if (idx === -1) return text;
+  return (
+    <>
+      {text.slice(0, idx)}
+      <span className="bg-[#2563EB]/18 dark:bg-[#60A5FA]/25 text-[#1D4ED8] dark:text-[#93C5FD] font-bold rounded-[2px]">
+        {text.slice(idx, idx + query.length)}
+      </span>
+      {text.slice(idx + query.length)}
+    </>
+  );
+}
 
 interface CommandResultState {
   status: 'success' | 'error' | 'info';
@@ -232,6 +253,7 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
 
   const [value, setValue] = useState('');
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [dismissedForValue, setDismissedForValue] = useState<string | null>(null);
   const [mobilePaletteOpen, setMobilePaletteOpen] = useState(false);
   const [highlightIndex, setHighlightIndex] = useState(0);
   const [running, setRunning] = useState(false);
@@ -273,7 +295,7 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
     [actorUid, directoryLoaded, loadingDirectory]
   );
 
-  // Parse input stage & produce context-aware suggestions (only after ~half word, hidden once full word)
+  // IDE / Minecraft-style command parser, live syntax hint, and instant contextual autocomplete
   const autocomplete = useMemo(() => {
     const raw = value;
     const withSlash = raw.startsWith('/') ? raw : raw.trim() ? `/${raw}` : '';
@@ -281,82 +303,146 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
     const trimmed = withSlash.trim();
     const parts = trimmed ? trimmed.split(/\s+/) : [];
     const firstCmd = (parts[0] || '').toLowerCase();
+    const activeRoot = ROOT_COMMANDS.find((c) => c.trigger === firstCmd) || null;
+    const tokenIndex = parts.length === 0 ? 0 : hasTrailingSpace ? parts.length : parts.length - 1;
 
-    const emptyResult = {
-      stage: 'idle' as const,
-      headerLabel: '',
-      items: [] as SuggestionItem[],
+    let syntaxTokens: string[] = [];
+    let activeHint = '';
+    if (activeRoot) {
+      syntaxTokens = activeRoot.syntax.split(/\s+/);
+      if (firstCmd === '/kick') {
+        if (tokenIndex === 1) {
+          activeHint = isVi ? 'Chọn hoặc nhập @username cần kick' : 'Pick or type target @username';
+        } else if (tokenIndex >= 2) {
+          activeHint = isVi
+            ? 'Tin nhắn tuỳ chọn — nhấn Enter để thực thi'
+            : 'Optional reason message — press Enter to run';
+        }
+      } else if (firstCmd === '/ban') {
+        if (tokenIndex === 1) {
+          activeHint = isVi ? 'Chọn hoặc nhập @username cần ban' : 'Pick or type target @username';
+        } else if (tokenIndex === 2) {
+          activeHint = isVi
+            ? 'Số giây (bỏ trống = 0 / vĩnh viễn) — Enter để chạy ngay'
+            : 'Duration in seconds (empty = 0 / permanent)';
+        } else if (tokenIndex >= 3) {
+          activeHint = isVi
+            ? 'Tin nhắn tuỳ chọn — nhấn Enter để thực thi'
+            : 'Optional reason message — press Enter to run';
+        }
+      } else if (firstCmd === '/unban') {
+        activeHint = isVi
+          ? 'Chọn hoặc nhập @username đang bị ban'
+          : 'Pick or type banned @username';
+      } else if (firstCmd === '/server') {
+        activeHint = isVi
+          ? 'Chọn thao tác: close / open / delete'
+          : 'Choose action: close / open / delete';
+      } else if (firstCmd === '/release') {
+        activeHint = isVi
+          ? 'Chọn thao tác: check / sync'
+          : 'Choose action: check / sync';
+      }
+    }
+
+    const baseResult = {
+      syntaxTokens,
+      activeTokenIdx: Math.min(tokenIndex, Math.max(0, syntaxTokens.length - 1)),
+      activeHint,
     };
 
-    // Stage 1: Root command (/kick, /ban, /unban, /server, /release)
-    if (parts.length === 1 && !hasTrailingSpace) {
+    // Stage 1: Root commands (shown immediately on "/" or while typing command prefix)
+    if (parts.length === 0 || (parts.length === 1 && !hasTrailingSpace)) {
       const cmdQuery = firstCmd.replace(/^\/+/, '');
-      if (!cmdQuery) return emptyResult;
-      if (ROOT_COMMANDS.some((c) => c.word === cmdQuery)) {
-        return emptyResult;
-      }
+      const matching = cmdQuery
+        ? ROOT_COMMANDS.filter(
+            (c) => c.word.startsWith(cmdQuery) || c.word.includes(cmdQuery)
+          ).sort((a, b) => {
+            const ap = a.word.startsWith(cmdQuery) ? 0 : 1;
+            const bp = b.word.startsWith(cmdQuery) ? 0 : 1;
+            return ap - bp || a.word.localeCompare(b.word);
+          })
+        : ROOT_COMMANDS;
 
-      const matching = ROOT_COMMANDS.filter((c) => {
-        const minLen = Math.max(1, Math.floor(c.word.length / 2));
-        return cmdQuery.length >= minLen && c.word.startsWith(cmdQuery);
-      });
+      // Exact single root command without trailing space -> hide list? No, keep hint & let Tab add space or Enter warn/show; wait:
+      // Hide popup only if exact match with NO other prefix alternatives so user can press space/tab or keep typing
+      const exactOnly =
+        cmdQuery.length > 0 && matching.length === 1 && matching[0].word === cmdQuery;
 
-      const items: SuggestionItem[] = matching.map((c) => ({
-        kind: 'command',
-        key: `cmd-${c.id}`,
-        syntax: c.syntax,
-        desc: isVi ? c.descVi : c.descEn,
-        insertValue: c.template,
-      }));
+      const items: SuggestionItem[] = exactOnly
+        ? []
+        : matching.map((c) => ({
+            kind: 'command',
+            key: `cmd-${c.id}`,
+            label: c.trigger,
+            matchQuery: cmdQuery,
+            syntax: c.syntax,
+            desc: isVi ? c.descVi : c.descEn,
+            insertValue: c.template,
+          }));
 
       return {
+        ...baseResult,
         stage: 'command' as const,
-        headerLabel: isVi ? 'Gợi ý lệnh' : 'Command suggestions',
+        headerLabel: isVi ? 'Lệnh' : 'Commands',
         items,
       };
     }
 
-    // Stage 2a: Subcommands for /server and /release
+    // Stage 2a: Subcommands for /server and /release (immediately after space too)
     if (
       (firstCmd === '/server' || firstCmd === '/release') &&
-      parts.length === 2 &&
-      !hasTrailingSpace
+      ((parts.length === 1 && hasTrailingSpace) || (parts.length === 2 && !hasTrailingSpace))
     ) {
-      const subQuery = (parts[1] || '').toLowerCase();
-      if (!subQuery) return emptyResult;
-
+      const subQuery = parts.length === 2 && !hasTrailingSpace ? (parts[1] || '').toLowerCase() : '';
       const scopedSubs = SUB_COMMANDS.filter((s) => s.parent === firstCmd);
-      if (scopedSubs.some((s) => s.word === subQuery)) {
-        return emptyResult;
+      const matchingSubs = subQuery
+        ? scopedSubs
+            .filter((s) => s.word.startsWith(subQuery) || s.word.includes(subQuery))
+            .sort((a, b) => {
+              const ap = a.word.startsWith(subQuery) ? 0 : 1;
+              const bp = b.word.startsWith(subQuery) ? 0 : 1;
+              return ap - bp || a.word.localeCompare(b.word);
+            })
+        : scopedSubs;
+
+      // If user typed exact complete subcommand (e.g. /server close), hide list so Enter runs immediately
+      if (subQuery && scopedSubs.some((s) => s.word === subQuery)) {
+        return {
+          ...baseResult,
+          stage: 'subcommand' as const,
+          headerLabel: isVi ? 'Tham số' : 'Subcommands',
+          items: [] as SuggestionItem[],
+        };
       }
 
-      const matchingSubs = scopedSubs.filter((s) => {
-        const minLen = Math.max(1, Math.floor(s.word.length / 2));
-        return subQuery.length >= minLen && s.word.startsWith(subQuery);
-      });
-
       const items: SuggestionItem[] = matchingSubs.map((s) => ({
-        kind: 'command',
+        kind: 'subcommand',
         key: `sub-${s.id}`,
+        label: s.word,
+        matchQuery: subQuery,
         syntax: s.trigger,
         desc: isVi ? s.descVi : s.descEn,
         insertValue: s.trigger,
       }));
 
       return {
+        ...baseResult,
         stage: 'subcommand' as const,
-        headerLabel: isVi ? 'Gợi ý lệnh con' : 'Subcommand suggestions',
+        headerLabel: isVi ? 'Lệnh con' : 'Subcommands',
         items,
       };
     }
 
     const isUserCmd = firstCmd === '/kick' || firstCmd === '/ban' || firstCmd === '/unban';
 
-    // Stage 2b: Username autocomplete for /kick, /ban, /unban
-    if (isUserCmd && parts.length === 2 && !hasTrailingSpace) {
-      const rawUserToken = parts[1] || '';
+    // Stage 2b: Username autocomplete for /kick, /ban, /unban (immediately after space too)
+    if (
+      isUserCmd &&
+      ((parts.length === 1 && hasTrailingSpace) || (parts.length === 2 && !hasTrailingSpace))
+    ) {
+      const rawUserToken = parts.length === 2 && !hasTrailingSpace ? parts[1] || '' : '';
       const userQuery = rawUserToken.replace(/^@+/, '').toLowerCase();
-      if (!userQuery) return emptyResult;
 
       const activeBansMap = new Map<string, BannedUserRecord>();
       for (const b of cachedBans) {
@@ -378,6 +464,7 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
         displayNameLower: string;
         avatar?: string;
         badge?: string;
+        isBannedFirst?: boolean;
       }
 
       const candidates: CandidateUser[] = [];
@@ -397,6 +484,7 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
             displayNameLower: (ban.displayName || profileMatch?.displayName || uname).toLowerCase(),
             avatar: profileMatch?.avatar,
             badge: formatBanDurationRemaining(ban),
+            isBannedFirst: true,
           });
         }
         for (const u of cachedUsers) {
@@ -427,28 +515,39 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
         }
       }
 
-      // If user already typed the full username, hide suggestion list immediately
-      if (candidates.some((c) => c.usernameLower === userQuery)) {
-        return emptyResult;
+      // If exact username already typed, hide list so Enter executes immediately
+      if (userQuery && candidates.some((c) => c.usernameLower === userQuery)) {
+        return {
+          ...baseResult,
+          stage: 'username' as const,
+          headerLabel: isVi ? 'Tài khoản' : 'Users',
+          items: [] as SuggestionItem[],
+        };
       }
 
       const filtered = candidates
         .filter((c) => {
-          const minLen = Math.min(3, Math.max(1, Math.floor(c.usernameLower.length / 2)));
-          if (userQuery.length < minLen) return false;
+          if (!userQuery) return true;
           return c.usernameLower.includes(userQuery) || c.displayNameLower.includes(userQuery);
         })
         .sort((a, b) => {
-          const aPrefix = a.usernameLower.startsWith(userQuery) ? 0 : 1;
-          const bPrefix = b.usernameLower.startsWith(userQuery) ? 0 : 1;
-          if (aPrefix !== bPrefix) return aPrefix - bPrefix;
+          const aBan = a.isBannedFirst ? 0 : 1;
+          const bBan = b.isBannedFirst ? 0 : 1;
+          if (aBan !== bBan) return aBan - bBan;
+          if (userQuery) {
+            const aPrefix = a.usernameLower.startsWith(userQuery) ? 0 : 1;
+            const bPrefix = b.usernameLower.startsWith(userQuery) ? 0 : 1;
+            if (aPrefix !== bPrefix) return aPrefix - bPrefix;
+          }
           return a.usernameLower.localeCompare(b.usernameLower);
         })
-        .slice(0, 10);
+        .slice(0, 12);
 
       const items: SuggestionItem[] = filtered.map((c) => ({
         kind: 'user',
         key: `user-${c.uid}`,
+        label: `@${c.username}`,
+        matchQuery: userQuery,
         username: c.username,
         displayName: c.displayName,
         avatar: c.avatar,
@@ -460,51 +559,96 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
       }));
 
       return {
+        ...baseResult,
         stage: 'username' as const,
         headerLabel:
           firstCmd === '/unban'
             ? isVi
-              ? 'Gợi ý tài khoản gỡ ban'
-              : 'Banned user suggestions'
+              ? 'Tài khoản gỡ ban'
+              : 'Banned users'
             : isVi
-              ? 'Gợi ý tài khoản'
-              : 'User suggestions',
+              ? 'Tài khoản'
+              : 'Users',
         items,
       };
     }
 
-    // Stage 3: Numeric seconds presets for /ban <username> <giây>
-    if (firstCmd === '/ban' && parts.length === 3 && !hasTrailingSpace) {
+    // Stage 3: Numeric seconds presets for /ban <username> <giây> (immediately after space too)
+    if (
+      firstCmd === '/ban' &&
+      ((parts.length === 2 && hasTrailingSpace) || (parts.length === 3 && !hasTrailingSpace))
+    ) {
       const targetUser = parts[1];
-      const durQuery = (parts[2] || '').toLowerCase();
-      if (!durQuery) return emptyResult;
+      const durQuery = parts.length === 3 && !hasTrailingSpace ? (parts[2] || '').toLowerCase() : '';
 
-      if (DURATION_PRESETS.some((p) => p.value === durQuery)) {
-        return emptyResult;
+      // If user typed a non-numeric message token (e.g. "spam"), don't show duration suggestions
+      if (durQuery && !/^\d+$/.test(durQuery)) {
+        return {
+          ...baseResult,
+          stage: 'message' as const,
+          headerLabel: '',
+          items: [] as SuggestionItem[],
+        };
       }
 
-      const matchingDurations = DURATION_PRESETS.filter((p) => {
-        const minLen = Math.max(1, Math.floor(p.value.length / 2));
-        return durQuery.length >= minLen && p.value.startsWith(durQuery);
-      });
+      if (durQuery && DURATION_PRESETS.some((p) => p.value === durQuery)) {
+        return {
+          ...baseResult,
+          stage: 'duration' as const,
+          headerLabel: isVi ? 'Thời hạn (giây)' : 'Duration (seconds)',
+          items: [] as SuggestionItem[],
+        };
+      }
+
+      const matchingDurations = durQuery
+        ? DURATION_PRESETS.filter((p) => p.value.startsWith(durQuery))
+        : DURATION_PRESETS;
 
       const items: SuggestionItem[] = matchingDurations.map((p) => ({
         kind: 'duration',
         key: `dur-${p.value}`,
+        label: p.value,
+        matchQuery: durQuery,
         durationValue: p.value,
         desc: isVi ? p.descVi : p.descEn,
         insertValue: `/ban ${targetUser} ${p.value} `,
       }));
 
       return {
+        ...baseResult,
         stage: 'duration' as const,
-        headerLabel: isVi ? 'Gợi ý thời hạn (giây)' : 'Duration suggestions (seconds)',
+        headerLabel: isVi ? 'Thời hạn (giây)' : 'Duration (seconds)',
         items,
       };
     }
 
-    return emptyResult;
+    return {
+      ...baseResult,
+      stage: activeRoot ? ('message' as const) : ('idle' as const),
+      headerLabel: '',
+      items: [] as SuggestionItem[],
+    };
   }, [value, cachedUsers, cachedBans, actorUid, isVi]);
+
+  const isListDismissed = dismissedForValue !== null && dismissedForValue === value;
+  const visibleItems = isListDismissed ? [] : autocomplete.items;
+  const activeSuggestion = visibleItems[highlightIndex] || visibleItems[0] || null;
+
+  // Compute inline ghost completion suffix (IDE / Minecraft style tab preview)
+  const ghostSuffix = useMemo(() => {
+    if (!activeSuggestion || !value || running) return '';
+    const candidate = activeSuggestion.insertValue;
+    if (candidate.toLowerCase().startsWith(value.toLowerCase()) && candidate.length > value.length) {
+      return candidate.slice(value.length);
+    }
+    return '';
+  }, [activeSuggestion, value, running]);
+
+  const showSyntaxBar =
+    (dropdownOpen || mobilePaletteOpen) &&
+    !isListDismissed &&
+    value.trim().startsWith('/') &&
+    autocomplete.syntaxTokens.length > 0;
 
   // Ensure directory is loaded whenever user opens dropdown or types /kick, /ban, /unban
   useEffect(() => {
@@ -591,6 +735,7 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
 
   const selectSuggestion = (item: SuggestionItem) => {
     setValue(item.insertValue);
+    setDismissedForValue(null);
     setResult(null);
     if (mobilePaletteOpen) {
       mobileInputRef.current?.focus();
@@ -934,10 +1079,15 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
   };
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    const { items } = autocomplete;
+    const items = visibleItems;
 
     if (e.key === 'Escape') {
       e.preventDefault();
+      if (items.length > 0 || showSyntaxBar) {
+        // First Escape dismisses autocomplete popup (VS Code / Minecraft style), keeping typed command
+        setDismissedForValue(value);
+        return;
+      }
       setDropdownOpen(false);
       setMobilePaletteOpen(false);
       setResult(null);
@@ -957,6 +1107,17 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
       return;
     }
 
+    if (e.key === 'ArrowRight' && ghostSuffix && activeSuggestion) {
+      const target = e.currentTarget;
+      const atEnd =
+        target.selectionStart === value.length && target.selectionEnd === value.length;
+      if (atEnd) {
+        e.preventDefault();
+        selectSuggestion(activeSuggestion);
+        return;
+      }
+    }
+
     if (e.key === 'Tab' && items.length > 0) {
       e.preventDefault();
       const targetItem = items[highlightIndex] || items[0];
@@ -969,10 +1130,16 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
       const trimmed = value.trim();
       const selected = items[highlightIndex] || items[0];
 
-      // If suggestion list is showing, Enter chooses the highlighted word and hides the list immediately
-      if (selected) {
-        selectSuggestion(selected);
-        return;
+      // In Minecraft/IDE style, Enter completes the highlighted suggestion when the user is still picking a token;
+      // exception: on /ban @user <space> or /kick @user <space> (optional arg), pressing Enter immediately if input ends with space + full args can execute,
+      // otherwise complete the highlighted item cleanly.
+      if (selected && !isListDismissed) {
+        const allowDirectExec =
+          autocomplete.stage === 'duration' && /\s$/.test(value);
+        if (!allowDirectExec) {
+          selectSuggestion(selected);
+          return;
+        }
       }
 
       if (!trimmed || trimmed === '/') return;
@@ -981,9 +1148,10 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
   };
 
   const renderPanelContent = () => {
-    const { items, headerLabel } = autocomplete;
+    const { headerLabel, syntaxTokens, activeTokenIdx, activeHint } = autocomplete;
+    const items = visibleItems;
     itemRefs.current = [];
-    if (!result && items.length === 0) return null;
+    if (!result && items.length === 0 && !showSyntaxBar) return null;
 
     return (
       <div className="space-y-2">
@@ -1066,17 +1234,146 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
           </div>
         )}
 
+        {/* Minecraft / VS Code live signature helper */}
+        {showSyntaxBar && (
+          <div className="px-2.5 py-2 rounded-xl bg-[#F4F4F1] dark:bg-[#111110] border border-[#E4E4E0] dark:border-[#282825]">
+            <div className="flex flex-wrap items-center gap-1 font-mono text-[11.5px]">
+              {syntaxTokens.map((tok, i) => {
+                const isActive = i === activeTokenIdx;
+                const isDone = i < activeTokenIdx;
+                return (
+                  <span
+                    key={`${tok}-${i}`}
+                    className={`px-1 py-0.5 rounded ${
+                      isActive
+                        ? 'bg-[#2563EB]/14 text-[#1D4ED8] dark:bg-[#60A5FA]/20 dark:text-[#93C5FD] font-semibold'
+                        : isDone
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-[#85847E] dark:text-[#787870]'
+                    }`}
+                  >
+                    {tok}
+                  </span>
+                );
+              })}
+            </div>
+            {activeHint && (
+              <p className="mt-1 text-[10.5px] text-[#6E6E68] dark:text-[#9A9A92] leading-snug">
+                {activeHint}
+              </p>
+            )}
+          </div>
+        )}
+
         {items.length > 0 && (
-          <div className="space-y-0.5 max-h-72 overflow-y-auto">
-            <div className="flex items-center justify-between px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-[#85847E]">
-              <span>{headerLabel}</span>
-              <span className="font-mono">↑↓ · Enter</span>
+          <div className="space-y-0.5">
+            <div className="flex items-center justify-between px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-[#85847E]">
+              <span>
+                {headerLabel} ({items.length})
+              </span>
+              {loadingDirectory &&
+                (autocomplete.stage === 'username' || autocomplete.stage === 'command') && (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                )}
             </div>
 
-            {items.map((item, idx) => {
-              const active = idx === highlightIndex;
+            <div className="max-h-64 overflow-y-auto space-y-0.5 pr-0.5">
+              {items.map((item, idx) => {
+                const active = idx === highlightIndex;
 
-              if (item.kind === 'command') {
+                if (item.kind === 'command' || item.kind === 'subcommand') {
+                  const tag = item.kind === 'command' ? 'cmd' : 'sub';
+                  return (
+                    <button
+                      key={item.key}
+                      ref={(el) => {
+                        itemRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      onMouseEnter={() => setHighlightIndex(idx)}
+                      onClick={() => selectSuggestion(item)}
+                      className={`w-full text-left px-2 py-1.5 rounded-lg flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#2563EB]/12 text-[#141413] dark:text-[#F5F4F0]'
+                          : 'hover:bg-[#F4F4F1] dark:hover:bg-[#1E1E1B] text-[#141413] dark:text-[#F5F4F0]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono text-[9.5px] uppercase px-1.5 py-0.5 rounded bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60A5FA] shrink-0">
+                          {tag}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="font-mono text-[11.5px] font-semibold text-[#141413] dark:text-[#F5F4F0] truncate">
+                            {item.kind === 'command' ? (
+                              <>
+                                /{renderHighlightedText(item.label.slice(1), item.matchQuery)}
+                              </>
+                            ) : (
+                              renderHighlightedText(item.label, item.matchQuery)
+                            )}
+                          </p>
+                          <p className="text-[10.5px] text-[#6E6E68] dark:text-[#9A9A92] truncate">
+                            {item.desc}
+                          </p>
+                        </div>
+                      </div>
+                      <CornerDownLeft
+                        className={`w-3 h-3 shrink-0 ${
+                          active ? 'text-[#2563EB] dark:text-[#60A5FA]' : 'text-[#A0A098] opacity-40'
+                        }`}
+                      />
+                    </button>
+                  );
+                }
+
+                if (item.kind === 'user') {
+                  return (
+                    <button
+                      key={item.key}
+                      ref={(el) => {
+                        itemRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      onMouseEnter={() => setHighlightIndex(idx)}
+                      onClick={() => selectSuggestion(item)}
+                      className={`w-full text-left px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#2563EB]/12 text-[#141413] dark:text-[#F5F4F0]'
+                          : 'hover:bg-[#F4F4F1] dark:hover:bg-[#1E1E1B] text-[#141413] dark:text-[#F5F4F0]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono text-[9.5px] uppercase px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 shrink-0">
+                          usr
+                        </span>
+                        <Avatar src={item.avatar} name={item.displayName} size="2xs" />
+                        <div className="min-w-0 flex items-baseline gap-1.5">
+                          <span className="font-mono text-[11.5px] font-semibold text-[#141413] dark:text-[#F5F4F0] truncate">
+                            @{renderHighlightedText(item.username, item.matchQuery)}
+                          </span>
+                          <span className="text-[10.5px] text-[#6E6E68] dark:text-[#9A9A92] truncate">
+                            {renderHighlightedText(item.displayName, item.matchQuery)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {item.badge && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-500/12 text-rose-600 dark:text-rose-400 font-mono text-[9.5px] font-semibold">
+                            {item.badge}
+                          </span>
+                        )}
+                        <CornerDownLeft
+                          className={`w-3 h-3 ${
+                            active ? 'text-[#2563EB] dark:text-[#60A5FA]' : 'text-[#A0A098] opacity-40'
+                          }`}
+                        />
+                      </div>
+                    </button>
+                  );
+                }
+
+                if (item.kind !== 'duration') return null;
+
                 return (
                   <button
                     key={item.key}
@@ -1086,106 +1383,40 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
                     type="button"
                     onMouseEnter={() => setHighlightIndex(idx)}
                     onClick={() => selectSuggestion(item)}
-                    className={`w-full text-left px-2.5 py-2 rounded-xl flex items-start justify-between gap-2 transition-colors cursor-pointer ${
+                    className={`w-full text-left px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                       active
-                        ? 'bg-[#2563EB]/10 text-[#141413] dark:text-[#F5F4F0]'
+                        ? 'bg-[#2563EB]/12 text-[#141413] dark:text-[#F5F4F0]'
                         : 'hover:bg-[#F4F4F1] dark:hover:bg-[#1E1E1B] text-[#141413] dark:text-[#F5F4F0]'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <p className="font-mono text-[11.5px] font-semibold text-[#2563EB] dark:text-[#60A5FA] truncate">
-                        {item.syntax}
-                      </p>
-                      <p className="text-[11px] text-[#6E6E68] dark:text-[#9A9A92] leading-snug mt-0.5">
-                        {item.desc}
-                      </p>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono text-[9.5px] uppercase px-1.5 py-0.5 rounded bg-amber-500/12 text-amber-700 dark:text-amber-400 shrink-0">
+                        sec
+                      </span>
+                      <Clock className="w-3 h-3 text-[#6E6E68] dark:text-[#9A9A92] shrink-0" />
+                      <div className="min-w-0 flex items-baseline gap-2">
+                        <span className="font-mono text-[11.5px] font-semibold text-[#141413] dark:text-[#F5F4F0]">
+                          {renderHighlightedText(item.durationValue, item.matchQuery)}
+                        </span>
+                        <span className="text-[10.5px] text-[#6E6E68] dark:text-[#9A9A92] truncate">
+                          {item.desc}
+                        </span>
+                      </div>
                     </div>
                     <CornerDownLeft
-                      className={`w-3.5 h-3.5 shrink-0 mt-1 ${
-                        active ? 'text-[#2563EB] dark:text-[#60A5FA]' : 'text-[#A0A098] opacity-60'
+                      className={`w-3 h-3 shrink-0 ${
+                        active ? 'text-[#2563EB] dark:text-[#60A5FA]' : 'text-[#A0A098] opacity-40'
                       }`}
                     />
                   </button>
                 );
-              }
+              })}
+            </div>
 
-              if (item.kind === 'user') {
-                return (
-                  <button
-                    key={item.key}
-                    ref={(el) => {
-                      itemRefs.current[idx] = el;
-                    }}
-                    type="button"
-                    onMouseEnter={() => setHighlightIndex(idx)}
-                    onClick={() => selectSuggestion(item)}
-                    className={`w-full text-left px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[#2563EB]/10 text-[#141413] dark:text-[#F5F4F0]'
-                        : 'hover:bg-[#F4F4F1] dark:hover:bg-[#1E1E1B] text-[#141413] dark:text-[#F5F4F0]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <Avatar src={item.avatar} name={item.displayName} size="xs" />
-                      <div className="min-w-0">
-                        <p className="font-mono text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA] truncate">
-                          @{item.username}
-                        </p>
-                        <p className="text-[11px] text-[#6E6E68] dark:text-[#9A9A92] truncate">
-                          {item.displayName}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {item.badge && (
-                        <span className="px-1.5 py-0.5 rounded bg-rose-500/12 text-rose-600 dark:text-rose-400 font-mono text-[10px] font-semibold">
-                          {item.badge}
-                        </span>
-                      )}
-                      <CornerDownLeft
-                        className={`w-3.5 h-3.5 ${
-                          active ? 'text-[#2563EB] dark:text-[#60A5FA]' : 'text-[#A0A098] opacity-60'
-                        }`}
-                      />
-                    </div>
-                  </button>
-                );
-              }
-
-              return (
-                <button
-                  key={item.key}
-                  ref={(el) => {
-                    itemRefs.current[idx] = el;
-                  }}
-                  type="button"
-                  onMouseEnter={() => setHighlightIndex(idx)}
-                  onClick={() => selectSuggestion(item)}
-                  className={`w-full text-left px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#2563EB]/10 text-[#141413] dark:text-[#F5F4F0]'
-                      : 'hover:bg-[#F4F4F1] dark:hover:bg-[#1E1E1B] text-[#141413] dark:text-[#F5F4F0]'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Clock className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
-                    <div className="min-w-0 flex items-center gap-2">
-                      <span className="font-mono text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA]">
-                        {item.durationValue}
-                      </span>
-                      <span className="text-[11px] text-[#6E6E68] dark:text-[#9A9A92] truncate">
-                        {item.desc}
-                      </span>
-                    </div>
-                  </div>
-                  <CornerDownLeft
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      active ? 'text-[#2563EB] dark:text-[#60A5FA]' : 'text-[#A0A098] opacity-60'
-                    }`}
-                  />
-                </button>
-              );
-            })}
+            <div className="flex items-center justify-between px-2 pt-1.5 mt-1 border-t border-[#EFEFEC] dark:border-[#242421] font-mono text-[10px] text-[#85847E]">
+              <span>↑↓ {isVi ? 'đổi' : 'move'} · Tab/Enter {isVi ? 'chọn' : 'accept'}</span>
+              <span>→ ghost · Esc {isVi ? 'đóng' : 'hide'}</span>
+            </div>
           </div>
         )}
       </div>
@@ -1208,26 +1439,39 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
           ) : (
             <Terminal className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
           )}
-          <input
-            ref={inputRef}
-            type="text"
-            value={value}
-            disabled={running}
-            onFocus={() => {
-              setDropdownOpen(true);
-              if (!value) setValue('/');
-            }}
-            onChange={(e) => {
-              setValue(e.target.value);
-              setDropdownOpen(true);
-            }}
-            onKeyDown={handleInputKeyDown}
-            placeholder={isVi ? '/lệnh nhanh...' : '/quick command...'}
-            aria-label={isVi ? 'Dòng lệnh nhanh admin' : 'Admin quick command bar'}
-            spellCheck={false}
-            autoComplete="off"
-            className="w-full min-w-0 bg-transparent font-mono text-xs text-[#141413] dark:text-[#F5F4F0] placeholder:text-[#85847E] focus:outline-none disabled:opacity-60"
-          />
+          <div className="relative flex-1 min-w-0 overflow-hidden">
+            {ghostSuffix && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 flex items-center font-mono text-xs whitespace-pre select-none"
+              >
+                <span className="text-transparent">{value}</span>
+                <span className="text-[#85847E]/60 dark:text-[#787870]">{ghostSuffix}</span>
+              </div>
+            )}
+            <input
+              ref={inputRef}
+              type="text"
+              value={value}
+              disabled={running}
+              onFocus={() => {
+                setDropdownOpen(true);
+                setDismissedForValue(null);
+                if (!value) setValue('/');
+              }}
+              onChange={(e) => {
+                setValue(e.target.value);
+                setDismissedForValue(null);
+                setDropdownOpen(true);
+              }}
+              onKeyDown={handleInputKeyDown}
+              placeholder={isVi ? '/lệnh nhanh...' : '/quick command...'}
+              aria-label={isVi ? 'Dòng lệnh nhanh admin' : 'Admin quick command bar'}
+              spellCheck={false}
+              autoComplete="off"
+              className="relative w-full min-w-0 bg-transparent font-mono text-xs text-[#141413] dark:text-[#F5F4F0] placeholder:text-[#85847E] focus:outline-none disabled:opacity-60"
+            />
+          </div>
           {value && !running ? (
             <button
               type="button"
@@ -1265,9 +1509,9 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
           {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <span>/</span>}
         </button>
 
-        {/* Desktop Command Suggestions & Result Popover (only shown when matching half-word suggestions exist or result is shown) */}
-        {(result !== null || (dropdownOpen && autocomplete.items.length > 0)) && (
-          <div className="hidden lg:block absolute right-0 top-full mt-2 w-[420px] max-w-[90vw] z-50 rounded-2xl border border-[#DFDFDA] dark:border-[#282825] bg-white dark:bg-[#181816] p-3 shadow-2xl animate-chatly-in">
+        {/* Desktop IDE/Minecraft-style Command Suggestions, Syntax Helper & Result Popover */}
+        {(result !== null || (dropdownOpen && (visibleItems.length > 0 || showSyntaxBar))) && (
+          <div className="hidden lg:block absolute right-0 top-full mt-2 w-[430px] max-w-[90vw] z-50 rounded-2xl border border-[#DFDFDA] dark:border-[#282825] bg-white dark:bg-[#181816] p-2.5 shadow-2xl animate-chatly-in">
             {renderPanelContent()}
           </div>
         )}
@@ -1292,18 +1536,32 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
                 ) : (
                   <Terminal className="w-4 h-4 text-[#2563EB] shrink-0" />
                 )}
-                <input
-                  ref={mobileInputRef}
-                  type="text"
-                  value={value}
-                  disabled={running}
-                  onChange={(e) => setValue(e.target.value)}
-                  onKeyDown={handleInputKeyDown}
-                  placeholder={isVi ? '/lệnh nhanh admin...' : '/admin command...'}
-                  spellCheck={false}
-                  autoComplete="off"
-                  className="flex-1 min-w-0 bg-transparent font-mono text-xs text-[#141413] dark:text-[#F5F4F0] placeholder:text-[#85847E] focus:outline-none"
-                />
+                <div className="relative flex-1 min-w-0 overflow-hidden">
+                  {ghostSuffix && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 flex items-center font-mono text-xs whitespace-pre select-none"
+                    >
+                      <span className="text-transparent">{value}</span>
+                      <span className="text-[#85847E]/60 dark:text-[#787870]">{ghostSuffix}</span>
+                    </div>
+                  )}
+                  <input
+                    ref={mobileInputRef}
+                    type="text"
+                    value={value}
+                    disabled={running}
+                    onChange={(e) => {
+                      setValue(e.target.value);
+                      setDismissedForValue(null);
+                    }}
+                    onKeyDown={handleInputKeyDown}
+                    placeholder={isVi ? '/lệnh nhanh admin...' : '/admin command...'}
+                    spellCheck={false}
+                    autoComplete="off"
+                    className="relative w-full min-w-0 bg-transparent font-mono text-xs text-[#141413] dark:text-[#F5F4F0] placeholder:text-[#85847E] focus:outline-none"
+                  />
+                </div>
                 <button
                   type="button"
                   disabled={running || !value.trim()}

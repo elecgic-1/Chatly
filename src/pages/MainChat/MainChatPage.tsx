@@ -666,7 +666,24 @@ export default function MainChatPage() {
       return;
     }
     setLoadingMessages(true);
+    let latestItems: ChatMessage[] = [];
+
+    const syncReceipts = (items: ChatMessage[]) => {
+      const isActivelyViewing =
+        !document.hidden &&
+        document.hasFocus() &&
+        syncStateRef.current?.status !== 'pending_sync';
+      void markMessagesReadAndDelivered({
+        conversationId: routeConvId,
+        currentUid: profile.uid,
+        messages: items,
+        sendReadReceipt: isActivelyViewing && profile.privacyReadReceipts !== false,
+        clearUnread: isActivelyViewing,
+      });
+    };
+
     const unsubMsgs = subscribeMessages(routeConvId, 40, (items, oldest, more) => {
+      latestItems = items;
       setMessages(items);
       setOldestSnap(oldest);
       setHasMoreMessages(more);
@@ -690,18 +707,24 @@ export default function MainChatPage() {
         });
       }
 
-      markMessagesReadAndDelivered({
-        conversationId: routeConvId,
-        currentUid: profile.uid,
-        messages: items,
-        sendReadReceipt: profile.privacyReadReceipts !== false,
-      });
+      syncReceipts(items);
     });
+
+    const handleActiveReturn = () => {
+      if (!document.hidden && document.hasFocus() && latestItems.length > 0) {
+        syncReceipts(latestItems);
+      }
+    };
+
+    window.addEventListener('focus', handleActiveReturn);
+    document.addEventListener('visibilitychange', handleActiveReturn);
 
     const unsubMembers = subscribeConversationMembers(routeConvId, setActiveMembers);
     const unsubTyping = subscribeTypingStates(routeConvId, profile.uid, setTypingUsers);
 
     return () => {
+      window.removeEventListener('focus', handleActiveReturn);
+      document.removeEventListener('visibilitychange', handleActiveReturn);
       unsubMsgs();
       unsubMembers();
       unsubTyping();

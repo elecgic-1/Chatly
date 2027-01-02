@@ -10,6 +10,7 @@ interface ShareContactModalProps {
   open: boolean;
   currentUser: UserPublicProfile;
   friends: FriendRecord[];
+  excludedUids?: string[];
   onSendCard: (contact: {
     uid: string;
     displayName: string;
@@ -23,6 +24,7 @@ export function ShareContactModal({
   open,
   currentUser,
   friends,
+  excludedUids = [],
   onSendCard,
   onClose,
 }: ShareContactModalProps) {
@@ -68,17 +70,22 @@ export function ShareContactModal({
 
   if (!open) return null;
 
+  const excludedSet = new Set(excludedUids);
+  const eligibleFriends = friends.filter((f) => !excludedSet.has(f.uid));
   const q = query.trim().toLowerCase();
   const filteredFriends = q
-    ? friends.filter(
+    ? eligibleFriends.filter(
         (f) =>
           f.displayName.toLowerCase().includes(q) ||
           f.username.toLowerCase().includes(q)
       )
-    : friends;
+    : eligibleFriends;
 
   const friendUidSet = new Set(filteredFriends.map((f) => f.uid));
-  const extraUsers = q.length >= 2 ? results.filter((u) => !friendUidSet.has(u.uid)) : [];
+  const extraUsers =
+    q.length >= 2
+      ? results.filter((u) => !excludedSet.has(u.uid) && !friendUidSet.has(u.uid))
+      : [];
 
   const handlePick = async (contact: {
     uid: string;

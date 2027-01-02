@@ -248,7 +248,9 @@ export async function markMessagesReadAndDelivered(params: {
   currentUid: string;
   messages: ChatMessage[];
   sendReadReceipt: boolean;
+  clearUnread?: boolean;
 }): Promise<void> {
+  const clearUnread = params.clearUnread !== false;
   const needsDelivery = params.messages.filter(
     (m) => !m.pending && m.senderId !== params.currentUid && !m.deliveredTo?.includes(params.currentUid)
   );
@@ -259,6 +261,7 @@ export async function markMessagesReadAndDelivered(params: {
     : [];
 
   if (needsDelivery.length === 0 && needsRead.length === 0) {
+    if (!clearUnread) return;
     try {
       await updateDoc(doc(db, 'conversations', params.conversationId, 'members', params.currentUid), {
         unreadCount: 0,
@@ -273,10 +276,12 @@ export async function markMessagesReadAndDelivered(params: {
   const batch = writeBatch(db);
   const now = serverTimestamp();
 
-  batch.update(doc(db, 'conversations', params.conversationId, 'members', params.currentUid), {
-    unreadCount: 0,
-    lastReadAt: now,
-  });
+  if (clearUnread) {
+    batch.update(doc(db, 'conversations', params.conversationId, 'members', params.currentUid), {
+      unreadCount: 0,
+      lastReadAt: now,
+    });
+  }
 
   const touched = new Set<string>();
   for (const m of [...needsDelivery, ...needsRead]) {
