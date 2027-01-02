@@ -39,81 +39,117 @@ import {
 } from '../../services/admin/adminService';
 import type { BannedUserRecord, UserPublicProfile } from '../../types/chatly';
 
-interface CommandSpec {
+interface RootCommandSpec {
   id: string;
+  word: string;
   trigger: string;
   template: string;
   syntax: string;
   descVi: string;
   descEn: string;
-  takesArgs?: boolean;
 }
 
-const COMMAND_SPECS: CommandSpec[] = [
+interface SubCommandSpec {
+  id: string;
+  parent: '/server' | '/release';
+  word: string;
+  trigger: string;
+  syntax: string;
+  descVi: string;
+  descEn: string;
+}
+
+const ROOT_COMMANDS: RootCommandSpec[] = [
   {
     id: 'kick',
+    word: 'kick',
     trigger: '/kick',
-    template: '/kick @',
+    template: '/kick ',
     syntax: '/kick <username> [tin nhắn]',
     descVi: 'Kick tài khoản và thu hồi mọi phiên đăng nhập',
     descEn: 'Kick user and revoke all active sessions',
-    takesArgs: true,
   },
   {
     id: 'ban',
+    word: 'ban',
     trigger: '/ban',
-    template: '/ban @',
+    template: '/ban ',
     syntax: '/ban <username> [giây] [tin nhắn]',
     descVi: 'Ban tài khoản (nhập số giây, bỏ trống = 0 / vĩnh viễn)',
     descEn: 'Ban user (seconds, omitted = 0 / permanent)',
-    takesArgs: true,
   },
   {
     id: 'unban',
+    word: 'unban',
     trigger: '/unban',
-    template: '/unban @',
+    template: '/unban ',
     syntax: '/unban <username>',
     descVi: 'Gỡ ban cho tài khoản',
     descEn: 'Remove account ban',
-    takesArgs: true,
   },
   {
+    id: 'server',
+    word: 'server',
+    trigger: '/server',
+    template: '/server ',
+    syntax: '/server <close|open|delete>',
+    descVi: 'Đóng, mở hoặc xoá dữ liệu EChatly',
+    descEn: 'Close, open, or delete EChatly data',
+  },
+  {
+    id: 'release',
+    word: 'release',
+    trigger: '/release',
+    template: '/release ',
+    syntax: '/release <check|sync>',
+    descVi: 'Kiểm tra hoặc đồng bộ bản desktop từ GitHub',
+    descEn: 'Check or sync latest desktop release from GitHub',
+  },
+];
+
+const SUB_COMMANDS: SubCommandSpec[] = [
+  {
     id: 'server-close',
+    parent: '/server',
+    word: 'close',
     trigger: '/server close',
-    template: '/server close',
-    syntax: '/server close',
+    syntax: 'close',
     descVi: 'Đóng EChatly (bật chế độ bảo trì)',
     descEn: 'Close EChatly (enable maintenance mode)',
   },
   {
     id: 'server-open',
+    parent: '/server',
+    word: 'open',
     trigger: '/server open',
-    template: '/server open',
-    syntax: '/server open',
+    syntax: 'open',
     descVi: 'Mở lại EChatly (tắt chế độ bảo trì)',
     descEn: 'Open EChatly (disable maintenance mode)',
   },
   {
     id: 'server-delete',
+    parent: '/server',
+    word: 'delete',
     trigger: '/server delete',
-    template: '/server delete',
-    syntax: '/server delete',
+    syntax: 'delete',
     descVi: 'Xoá toàn bộ dữ liệu EChatly (có hộp thoại xác nhận)',
     descEn: 'Delete all EChatly data (opens confirmation dialog)',
   },
   {
     id: 'release-check',
+    parent: '/release',
+    word: 'check',
     trigger: '/release check',
-    template: '/release check',
-    syntax: '/release check',
+    syntax: 'check',
     descVi: 'Kiểm tra version và build desktop mới nhất',
     descEn: 'Check latest desktop version and build',
   },
   {
     id: 'release-sync',
+    parent: '/release',
+    word: 'sync',
     trigger: '/release sync',
-    template: '/release sync',
-    syntax: '/release sync',
+    syntax: 'sync',
     descVi: 'Đồng bộ bản desktop mới nhất từ GitHub',
     descEn: 'Sync latest desktop release & builds from GitHub',
   },
@@ -139,9 +175,9 @@ type SuggestionItem =
   | {
       kind: 'command';
       key: string;
-      spec: CommandSpec;
+      syntax: string;
+      desc: string;
       insertValue: string;
-      isCompleteExact: boolean;
     }
   | {
       kind: 'user';
@@ -151,7 +187,6 @@ type SuggestionItem =
       avatar?: string;
       badge?: string;
       insertValue: string;
-      isCompleteExact: boolean;
     }
   | {
       kind: 'duration';
@@ -159,7 +194,6 @@ type SuggestionItem =
       durationValue: string;
       desc: string;
       insertValue: string;
-      isCompleteExact: boolean;
     };
 
 interface CommandResultState {
@@ -200,7 +234,6 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [mobilePaletteOpen, setMobilePaletteOpen] = useState(false);
   const [highlightIndex, setHighlightIndex] = useState(0);
-  const [hasNavigatedList, setHasNavigatedList] = useState(false);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<CommandResultState | null>(null);
 
@@ -240,7 +273,7 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
     [actorUid, directoryLoaded, loadingDirectory]
   );
 
-  // Parse input stage & produce context-aware suggestions
+  // Parse input stage & produce context-aware suggestions (only after ~half word, hidden once full word)
   const autocomplete = useMemo(() => {
     const raw = value;
     const withSlash = raw.startsWith('/') ? raw : raw.trim() ? `/${raw}` : '';
@@ -249,49 +282,81 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
     const parts = trimmed ? trimmed.split(/\s+/) : [];
     const firstCmd = (parts[0] || '').toLowerCase();
 
-    // Stage 1: Command or subcommand (/kick, /ban, /unban, /server ..., /release ...)
-    const isServerOrRelease = firstCmd === '/server' || firstCmd === '/release';
-    const isUserCmd = firstCmd === '/kick' || firstCmd === '/ban' || firstCmd === '/unban';
+    const emptyResult = {
+      stage: 'idle' as const,
+      headerLabel: '',
+      items: [] as SuggestionItem[],
+    };
 
-    if (
-      parts.length === 0 ||
-      (parts.length === 1 && !hasTrailingSpace) ||
-      (isServerOrRelease && ((parts.length === 1 && hasTrailingSpace) || parts.length >= 2))
-    ) {
-      const probe = withSlash.trimStart().toLowerCase();
-      const matchingSpecs =
-        !probe || probe === '/'
-          ? COMMAND_SPECS
-          : COMMAND_SPECS.filter(
-              (cmd) =>
-                cmd.trigger.startsWith(probe) ||
-                cmd.syntax.toLowerCase().includes(probe) ||
-                (isServerOrRelease && cmd.trigger.startsWith(firstCmd) && probe.startsWith(firstCmd))
-            );
+    // Stage 1: Root command (/kick, /ban, /unban, /server, /release)
+    if (parts.length === 1 && !hasTrailingSpace) {
+      const cmdQuery = firstCmd.replace(/^\/+/, '');
+      if (!cmdQuery) return emptyResult;
+      if (ROOT_COMMANDS.some((c) => c.word === cmdQuery)) {
+        return emptyResult;
+      }
 
-      const items: SuggestionItem[] = matchingSpecs.map((spec) => ({
+      const matching = ROOT_COMMANDS.filter((c) => {
+        const minLen = Math.max(1, Math.floor(c.word.length / 2));
+        return cmdQuery.length >= minLen && c.word.startsWith(cmdQuery);
+      });
+
+      const items: SuggestionItem[] = matching.map((c) => ({
         kind: 'command',
-        key: `cmd-${spec.id}`,
-        spec,
-        insertValue: spec.template,
-        isCompleteExact: !spec.takesArgs && probe.trim() === spec.trigger,
+        key: `cmd-${c.id}`,
+        syntax: c.syntax,
+        desc: isVi ? c.descVi : c.descEn,
+        insertValue: c.template,
       }));
 
       return {
-        stage: isServerOrRelease ? ('subcommand' as const) : ('command' as const),
-        headerLabel: isVi ? 'Lệnh nhanh Admin' : 'Admin Quick Commands',
+        stage: 'command' as const,
+        headerLabel: isVi ? 'Gợi ý lệnh' : 'Command suggestions',
         items,
-        readyHint: null as string | null,
       };
     }
 
-    // Stage 2: Username autocomplete for /kick, /ban, /unban
+    // Stage 2a: Subcommands for /server and /release
     if (
-      isUserCmd &&
-      ((parts.length === 1 && hasTrailingSpace) || (parts.length === 2 && !hasTrailingSpace))
+      (firstCmd === '/server' || firstCmd === '/release') &&
+      parts.length === 2 &&
+      !hasTrailingSpace
     ) {
+      const subQuery = (parts[1] || '').toLowerCase();
+      if (!subQuery) return emptyResult;
+
+      const scopedSubs = SUB_COMMANDS.filter((s) => s.parent === firstCmd);
+      if (scopedSubs.some((s) => s.word === subQuery)) {
+        return emptyResult;
+      }
+
+      const matchingSubs = scopedSubs.filter((s) => {
+        const minLen = Math.max(1, Math.floor(s.word.length / 2));
+        return subQuery.length >= minLen && s.word.startsWith(subQuery);
+      });
+
+      const items: SuggestionItem[] = matchingSubs.map((s) => ({
+        kind: 'command',
+        key: `sub-${s.id}`,
+        syntax: s.trigger,
+        desc: isVi ? s.descVi : s.descEn,
+        insertValue: s.trigger,
+      }));
+
+      return {
+        stage: 'subcommand' as const,
+        headerLabel: isVi ? 'Gợi ý lệnh con' : 'Subcommand suggestions',
+        items,
+      };
+    }
+
+    const isUserCmd = firstCmd === '/kick' || firstCmd === '/ban' || firstCmd === '/unban';
+
+    // Stage 2b: Username autocomplete for /kick, /ban, /unban
+    if (isUserCmd && parts.length === 2 && !hasTrailingSpace) {
       const rawUserToken = parts[1] || '';
       const userQuery = rawUserToken.replace(/^@+/, '').toLowerCase();
+      if (!userQuery) return emptyResult;
 
       const activeBansMap = new Map<string, BannedUserRecord>();
       for (const b of cachedBans) {
@@ -319,7 +384,6 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
       const seenUids = new Set<string>();
 
       if (firstCmd === '/unban') {
-        // Prioritize active banned users first for /unban
         for (const ban of activeBansMap.values()) {
           const profileMatch = usersByUid.get(ban.uid);
           const uname = ban.username || profileMatch?.username || '';
@@ -335,20 +399,17 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
             badge: formatBanDurationRemaining(ban),
           });
         }
-        // Fallback: also include other users if admin types a username not yet in cachedBans
-        if (candidates.length === 0 || userQuery.length > 0) {
-          for (const u of cachedUsers) {
-            if (seenUids.has(u.uid)) continue;
-            if (u.uid === actorUid || u.usernameLowercase === ADMIN_USERNAME) continue;
-            candidates.push({
-              uid: u.uid,
-              username: u.username,
-              usernameLower: u.usernameLowercase,
-              displayName: u.displayName,
-              displayNameLower: u.displayNameLowercase,
-              avatar: u.avatar,
-            });
-          }
+        for (const u of cachedUsers) {
+          if (seenUids.has(u.uid)) continue;
+          if (u.uid === actorUid || u.usernameLowercase === ADMIN_USERNAME) continue;
+          candidates.push({
+            uid: u.uid,
+            username: u.username,
+            usernameLower: u.usernameLowercase,
+            displayName: u.displayName,
+            displayNameLower: u.displayNameLowercase,
+            avatar: u.avatar,
+          });
         }
       } else {
         for (const u of cachedUsers) {
@@ -366,9 +427,15 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
         }
       }
 
+      // If user already typed the full username, hide suggestion list immediately
+      if (candidates.some((c) => c.usernameLower === userQuery)) {
+        return emptyResult;
+      }
+
       const filtered = candidates
         .filter((c) => {
-          if (!userQuery) return true;
+          const minLen = Math.min(3, Math.max(1, Math.floor(c.usernameLower.length / 2)));
+          if (userQuery.length < minLen) return false;
           return c.usernameLower.includes(userQuery) || c.displayNameLower.includes(userQuery);
         })
         .sort((a, b) => {
@@ -390,9 +457,6 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
           firstCmd === '/unban'
             ? `/unban @${c.username}`
             : `${firstCmd} @${c.username} `,
-        isCompleteExact:
-          firstCmd === '/unban' &&
-          rawUserToken.replace(/^@+/, '').toLowerCase() === c.usernameLower,
       }));
 
       return {
@@ -400,117 +464,46 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
         headerLabel:
           firstCmd === '/unban'
             ? isVi
-              ? 'Chọn tài khoản cần gỡ ban'
-              : 'Select banned user'
+              ? 'Gợi ý tài khoản gỡ ban'
+              : 'Banned user suggestions'
             : isVi
-              ? 'Chọn tài khoản'
-              : 'Select user',
+              ? 'Gợi ý tài khoản'
+              : 'User suggestions',
         items,
-        readyHint:
-          filtered.length === 0 && userQuery
-            ? isVi
-              ? `Nhấn Enter để thực thi ${firstCmd.toUpperCase()} @${userQuery}`
-              : `Press Enter to run ${firstCmd.toUpperCase()} @${userQuery}`
-            : null,
       };
     }
 
-    // Stage 3: Duration presets for /ban <username> <duration>
-    if (
-      firstCmd === '/ban' &&
-      ((parts.length === 2 && hasTrailingSpace) || (parts.length === 3 && !hasTrailingSpace))
-    ) {
+    // Stage 3: Numeric seconds presets for /ban <username> <giây>
+    if (firstCmd === '/ban' && parts.length === 3 && !hasTrailingSpace) {
       const targetUser = parts[1];
-      const durToken = parts[2] || '';
-      const durQuery = durToken.toLowerCase();
+      const durQuery = (parts[2] || '').toLowerCase();
+      if (!durQuery) return emptyResult;
 
-      const matchingDurations = DURATION_PRESETS.filter((p) => {
-        if (!durQuery) return true;
-        return p.value.startsWith(durQuery);
-      });
-
-      if (matchingDurations.length > 0) {
-        const items: SuggestionItem[] = matchingDurations.map((p) => ({
-          kind: 'duration',
-          key: `dur-${p.value}`,
-          durationValue: p.value,
-          desc: isVi ? p.descVi : p.descEn,
-          insertValue: `/ban ${targetUser} ${p.value} `,
-          isCompleteExact: !hasTrailingSpace && durQuery === p.value,
-        }));
-
-        return {
-          stage: 'duration' as const,
-          headerLabel: isVi ? 'Chọn thời hạn ban — số giây (tuỳ chọn)' : 'Select ban duration in seconds (optional)',
-          items,
-          readyHint: null,
-        };
+      if (DURATION_PRESETS.some((p) => p.value === durQuery)) {
+        return emptyResult;
       }
 
-      const parsed = parseBanDurationToken(durToken);
+      const matchingDurations = DURATION_PRESETS.filter((p) => {
+        const minLen = Math.max(1, Math.floor(p.value.length / 2));
+        return durQuery.length >= minLen && p.value.startsWith(durQuery);
+      });
+
+      const items: SuggestionItem[] = matchingDurations.map((p) => ({
+        kind: 'duration',
+        key: `dur-${p.value}`,
+        durationValue: p.value,
+        desc: isVi ? p.descVi : p.descEn,
+        insertValue: `/ban ${targetUser} ${p.value} `,
+      }));
+
       return {
-        stage: 'message' as const,
-        headerLabel: isVi ? 'Sẵn sàng thực thi' : 'Ready to execute',
-        items: [] as SuggestionItem[],
-        readyHint:
-          parsed !== null
-            ? isVi
-              ? `Nhấn Enter để BAN ${targetUser} (${formatBanSecondsLabel(parsed)}) — hoặc gõ tiếp tin nhắn`
-              : `Press Enter to BAN ${targetUser} (${formatBanSecondsLabel(parsed)}) — or type message`
-            : isVi
-              ? `Nhấn Enter để BAN ${targetUser} (Vĩnh viễn · lý do: "${trimmed.replace(/^\/\S+\s+\S+\s*/, '')}")`
-              : `Press Enter to BAN ${targetUser} (PERM · reason: "${trimmed.replace(/^\/\S+\s+\S+\s*/, '')}")`,
+        stage: 'duration' as const,
+        headerLabel: isVi ? 'Gợi ý thời hạn (giây)' : 'Duration suggestions (seconds)',
+        items,
       };
     }
 
-    // Stage 4: Free-form message or ready-to-execute preview
-    if (firstCmd === '/kick') {
-      const targetUser = parts[1];
-      const msg = trimmed.replace(/^\/\S+\s+\S+\s*/, '').trim();
-      return {
-        stage: 'message' as const,
-        headerLabel: isVi ? 'Nhập tin nhắn (tuỳ chọn)' : 'Optional message',
-        items: [] as SuggestionItem[],
-        readyHint: isVi
-          ? `Nhấn Enter để KICK ${targetUser}${msg ? ` · "${msg}"` : ' (không kèm tin nhắn)'}`
-          : `Press Enter to KICK ${targetUser}${msg ? ` · "${msg}"` : ' (no message)'}`,
-      };
-    }
-
-    if (firstCmd === '/ban') {
-      const targetUser = parts[1];
-      const afterUser = trimmed.replace(/^\/\S+\s+\S+\s*/, '');
-      const parsed = parts[2] ? parseBanDurationToken(parts[2]) : 0;
-      const dur = parsed !== null ? parsed : 0;
-      const msg = parsed !== null ? afterUser.replace(/^\S+\s*/, '').trim() : afterUser.trim();
-      return {
-        stage: 'message' as const,
-        headerLabel: isVi ? 'Nhập tin nhắn (tuỳ chọn)' : 'Optional message',
-        items: [] as SuggestionItem[],
-        readyHint: isVi
-          ? `Nhấn Enter để BAN ${targetUser} (${formatBanSecondsLabel(dur)})${msg ? ` · "${msg}"` : ''}`
-          : `Press Enter to BAN ${targetUser} (${formatBanSecondsLabel(dur)})${msg ? ` · "${msg}"` : ''}`,
-      };
-    }
-
-    if (firstCmd === '/unban') {
-      const targetUser = parts[1];
-      return {
-        stage: 'message' as const,
-        headerLabel: isVi ? 'Sẵn sàng thực thi' : 'Ready to execute',
-        items: [] as SuggestionItem[],
-        readyHint: isVi
-          ? `Nhấn Enter để gỡ ban ${targetUser}`
-          : `Press Enter to unban ${targetUser}`,
-      };
-    }
-
-    return {
-      stage: 'command' as const,
-      headerLabel: isVi ? 'Lệnh nhanh Admin' : 'Admin Quick Commands',
-      items: [] as SuggestionItem[],
-      readyHint: null,
-    };
+    return emptyResult;
   }, [value, cachedUsers, cachedBans, actorUid, isVi]);
 
   // Ensure directory is loaded whenever user opens dropdown or types /kick, /ban, /unban
@@ -527,10 +520,9 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
     }
   }, [value, dropdownOpen, mobilePaletteOpen, ensureDirectoryLoaded]);
 
-  // Reset highlight whenever the list updates (typing filters list cleanly)
+  // Reset highlight whenever the list updates
   useEffect(() => {
     setHighlightIndex(0);
-    setHasNavigatedList(false);
   }, [value, autocomplete.stage]);
 
   // Keep highlighted option scrolled into view on ArrowUp / ArrowDown
@@ -584,22 +576,22 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [value]);
 
-  // Click outside closes desktop dropdown
+  // Click outside closes desktop dropdown and result card
   useEffect(() => {
-    if (!dropdownOpen) return;
+    if (!dropdownOpen && !result) return;
     const onMouseDown = (e: MouseEvent) => {
       if (!containerRef.current?.contains(e.target as Node)) {
         setDropdownOpen(false);
+        setResult(null);
       }
     };
     document.addEventListener('mousedown', onMouseDown);
     return () => document.removeEventListener('mousedown', onMouseDown);
-  }, [dropdownOpen]);
+  }, [dropdownOpen, result]);
 
   const selectSuggestion = (item: SuggestionItem) => {
     setValue(item.insertValue);
     setResult(null);
-    setHasNavigatedList(false);
     if (mobilePaletteOpen) {
       mobileInputRef.current?.focus();
     } else {
@@ -948,20 +940,19 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
       e.preventDefault();
       setDropdownOpen(false);
       setMobilePaletteOpen(false);
+      setResult(null);
       inputRef.current?.blur();
       return;
     }
 
     if (e.key === 'ArrowDown' && items.length > 0) {
       e.preventDefault();
-      setHasNavigatedList(true);
       setHighlightIndex((prev) => (prev + 1) % items.length);
       return;
     }
 
     if (e.key === 'ArrowUp' && items.length > 0) {
       e.preventDefault();
-      setHasNavigatedList(true);
       setHighlightIndex((prev) => (prev - 1 + items.length) % items.length);
       return;
     }
@@ -978,32 +969,21 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
       const trimmed = value.trim();
       const selected = items[highlightIndex] || items[0];
 
-      // Empty or bare "/" -> pick highlighted command
-      if (!trimmed || trimmed === '/') {
-        if (selected) selectSuggestion(selected);
+      // If suggestion list is showing, Enter chooses the highlighted word and hides the list immediately
+      if (selected) {
+        selectSuggestion(selected);
         return;
       }
 
-      // If suggestion list has items and the user hasn't finished selecting an exact command/arg yet
-      if (selected) {
-        if (selected.isCompleteExact && !hasNavigatedList) {
-          void executeCommand(trimmed);
-          return;
-        }
-        // If user navigated with Up/Down or is picking a partial token, Enter chooses the item
-        if (!selected.isCompleteExact || hasNavigatedList) {
-          selectSuggestion(selected);
-          return;
-        }
-      }
-
+      if (!trimmed || trimmed === '/') return;
       void executeCommand(trimmed);
     }
   };
 
   const renderPanelContent = () => {
-    const { items, headerLabel, readyHint, stage } = autocomplete;
+    const { items, headerLabel } = autocomplete;
     itemRefs.current = [];
+    if (!result && items.length === 0) return null;
 
     return (
       <div className="space-y-2">
@@ -1086,32 +1066,14 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
           </div>
         )}
 
-        <div className="space-y-0.5 max-h-72 overflow-y-auto">
-          <div className="flex items-center justify-between px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-[#85847E]">
-            <span>{headerLabel}</span>
-            <span className="font-mono">↑↓ · Enter</span>
-          </div>
-
-          {stage === 'username' && loadingDirectory && items.length === 0 ? (
-            <div className="flex items-center justify-center gap-2 py-4 text-xs text-[#85847E]">
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>{isVi ? 'Đang tải danh sách tài khoản...' : 'Loading users...'}</span>
+        {items.length > 0 && (
+          <div className="space-y-0.5 max-h-72 overflow-y-auto">
+            <div className="flex items-center justify-between px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-[#85847E]">
+              <span>{headerLabel}</span>
+              <span className="font-mono">↑↓ · Enter</span>
             </div>
-          ) : readyHint ? (
-            <button
-              type="button"
-              onClick={() => void executeCommand(value)}
-              className="w-full text-left px-3 py-2.5 rounded-xl bg-[#2563EB]/10 hover:bg-[#2563EB]/15 text-xs font-medium text-[#141413] dark:text-[#F5F4F0] flex items-center justify-between gap-2 cursor-pointer"
-            >
-              <span className="truncate">{readyHint}</span>
-              <CornerDownLeft className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
-            </button>
-          ) : items.length === 0 ? (
-            <p className="px-2.5 py-3 text-xs text-[#85847E] text-center">
-              {isVi ? 'Không có từ gợi ý khớp. Gõ / để xem tất cả lệnh.' : 'No matching suggestion.'}
-            </p>
-          ) : (
-            items.map((item, idx) => {
+
+            {items.map((item, idx) => {
               const active = idx === highlightIndex;
 
               if (item.kind === 'command') {
@@ -1123,13 +1085,7 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
                     }}
                     type="button"
                     onMouseEnter={() => setHighlightIndex(idx)}
-                    onClick={() => {
-                      if (item.isCompleteExact) {
-                        void executeCommand(item.spec.trigger);
-                      } else {
-                        selectSuggestion(item);
-                      }
-                    }}
+                    onClick={() => selectSuggestion(item)}
                     className={`w-full text-left px-2.5 py-2 rounded-xl flex items-start justify-between gap-2 transition-colors cursor-pointer ${
                       active
                         ? 'bg-[#2563EB]/10 text-[#141413] dark:text-[#F5F4F0]'
@@ -1138,10 +1094,10 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
                   >
                     <div className="min-w-0">
                       <p className="font-mono text-[11.5px] font-semibold text-[#2563EB] dark:text-[#60A5FA] truncate">
-                        {item.spec.syntax}
+                        {item.syntax}
                       </p>
                       <p className="text-[11px] text-[#6E6E68] dark:text-[#9A9A92] leading-snug mt-0.5">
-                        {isVi ? item.spec.descVi : item.spec.descEn}
+                        {item.desc}
                       </p>
                     </div>
                     <CornerDownLeft
@@ -1162,13 +1118,7 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
                     }}
                     type="button"
                     onMouseEnter={() => setHighlightIndex(idx)}
-                    onClick={() => {
-                      if (item.isCompleteExact) {
-                        void executeCommand(item.insertValue);
-                      } else {
-                        selectSuggestion(item);
-                      }
-                    }}
+                    onClick={() => selectSuggestion(item)}
                     className={`w-full text-left px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                       active
                         ? 'bg-[#2563EB]/10 text-[#141413] dark:text-[#F5F4F0]'
@@ -1235,9 +1185,9 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
                   />
                 </button>
               );
-            })
-          )}
-        </div>
+            })}
+          </div>
+        )}
       </div>
     );
   };
@@ -1315,8 +1265,8 @@ export function AdminCommandBar({ onCommandSuccess }: AdminCommandBarProps) {
           {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <span>/</span>}
         </button>
 
-        {/* Desktop Command Suggestions & Result Popover */}
-        {dropdownOpen && (
+        {/* Desktop Command Suggestions & Result Popover (only shown when matching half-word suggestions exist or result is shown) */}
+        {(result !== null || (dropdownOpen && autocomplete.items.length > 0)) && (
           <div className="hidden lg:block absolute right-0 top-full mt-2 w-[420px] max-w-[90vw] z-50 rounded-2xl border border-[#DFDFDA] dark:border-[#282825] bg-white dark:bg-[#181816] p-3 shadow-2xl animate-chatly-in">
             {renderPanelContent()}
           </div>
