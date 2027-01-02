@@ -1109,7 +1109,7 @@ function parseReleaseMetadataFromText(body: string) {
 }
 
 function extractBuildCodeFromFilename(text: string): string {
-  const m = text.match(/build(\d{5}\.\d{5})_chatly_setup\.exe/i);
+  const m = text.match(/build(\d{5}\.\d{5})_e?chatly_setup\.exe/i);
   return m?.[1] || '';
 }
 
@@ -3417,7 +3417,7 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
     if (release) {
       const assets = Array.isArray(release.assets) ? release.assets : [];
       const exeAsset =
-        assets.find((a) => /build.*_chatly_setup\.exe$/i.test(a.name || '')) ||
+        assets.find((a) => /build.*_e?chatly_setup\.exe$/i.test(a.name || '')) ||
         assets.find((a) => /\.exe$/i.test(a.name || ''));
       const rawDownload =
         exeAsset?.browser_download_url ||
@@ -3484,7 +3484,7 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
               if (assetsResp.ok) {
                 const html = await assetsResp.text();
                 const exeMatch =
-                  html.match(/href="(\/[^"]+\/releases\/download\/[^"]*build[^"]*_chatly_setup\.exe)"/i) ||
+                  html.match(/href="(\/[^"]+\/releases\/download\/[^"]*build[^"]*_e?chatly_setup\.exe)"/i) ||
                   html.match(/href="(\/[^"]+\/releases\/download\/[^"]+\.exe)"/i);
                 if (exeMatch?.[1]) {
                   downloadUrl = `https://github.com${exeMatch[1]}`;
@@ -3600,7 +3600,7 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
             const tag = String(rel.tag_name || '');
             const assets = Array.isArray(rel.assets) ? rel.assets : [];
             const exeAsset =
-              assets.find((a) => /build.*_chatly_setup\.exe$/i.test(a.name || '')) ||
+              assets.find((a) => /build.*_e?chatly_setup\.exe$/i.test(a.name || '')) ||
               assets.find((a) => /\.exe$/i.test(a.name || ''));
             const parsedBody = parseReleaseMetadataFromText(String(rel.body || ''));
             const tagVersion = tag.match(/^desktop-v(\d+(?:\.\d+)+)/i)?.[1] || '';

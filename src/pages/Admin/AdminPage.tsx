@@ -2323,7 +2323,7 @@ export function AdminPage() {
                               /desktop-v(\d+(?:\.\d+)+)-build([a-zA-Z0-9._-]+)/i
                             );
                             const exeMatch = nextUrl.match(
-                              /build(\d{5}\.\d{5})_chatly_setup\.exe/i
+                              /build(\d{5}\.\d{5})_e?chatly_setup\.exe/i
                             );
                             setConfig((prev) => {
                               const parsedVer = tagMatch?.[1] || prev.latestDesktopVersion || '';

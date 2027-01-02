@@ -184,8 +184,8 @@ if (syncOnly) {
   process.exit(0);
 }
 
-const targetExeName = `build${buildCode}_chatly_setup.exe`;
-const installerBasePath = path.join(RELEASE_DIR, 'build_chatly_setup.exe');
+const targetExeName = `build${buildCode}_echatly_setup.exe`;
+const installerBasePath = path.join(RELEASE_DIR, 'build_echatly_setup.exe');
 const targetExePath = path.join(RELEASE_DIR, targetExeName);
 if (fs.existsSync(installerBasePath)) {
   if (fs.existsSync(targetExePath)) {

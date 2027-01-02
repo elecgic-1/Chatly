@@ -2135,7 +2135,7 @@ function downloadUpdateInstaller(rawUrl) {
             assetRes.on('end', () => {
               const m =
                 html.match(
-                  /href="(\/[^"]+\/releases\/download\/[^"]*build[^"]*_chatly_setup\.exe)"/i
+                  /href="(\/[^"]+\/releases\/download\/[^"]*build[^"]*_e?chatly_setup\.exe)"/i
                 ) || html.match(/href="(\/[^"]+\/releases\/download\/[^"]+\.exe)"/i);
               cb(m?.[1] ? `https://github.com${m[1]}` : '');
             });
